@@ -249,10 +249,20 @@ Deno.serve(async (req) => {
     // non-UI caller sent something odd, not a mistake worth failing a
     // real checkout over.
     const maxDeliveryDate = new Date(Date.now() + (330 + 15 * 24 * 60) * 60 * 1000).toISOString().slice(0, 10);
-    const today = (typeof delivery_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(delivery_date)
+    let today = (typeof delivery_date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(delivery_date)
       && delivery_date >= todayIST && delivery_date <= maxDeliveryDate)
       ? delivery_date
       : todayIST;
+
+    // No Sunday deliveries — the checkout date picker already keeps a
+    // real customer from picking one (see skipSunday in checkout.html),
+    // so landing here means a non-UI caller sent one; bump forward to the
+    // very next day (Monday) rather than reject the order.
+    if (new Date(today + 'T00:00:00Z').getUTCDay() === 0) {
+      const d = new Date(today + 'T00:00:00Z');
+      d.setUTCDate(d.getUTCDate() + 1);
+      today = d.toISOString().slice(0, 10);
+    }
 
     const supabase = createClient(env('SUPABASE_URL'), env('SUPABASE_SERVICE_ROLE_KEY'));
 

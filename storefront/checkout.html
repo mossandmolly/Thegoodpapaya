@@ -90,6 +90,15 @@ function addDays(dateStr, n) {
   return d.toISOString().slice(0, 10);
 }
 
+// No Sunday deliveries — bumps forward to the very next day (Monday)
+// rather than any later date.
+function isSunday(dateStr) {
+  return new Date(dateStr + 'T00:00:00Z').getUTCDay() === 0;
+}
+function skipSunday(dateStr) {
+  return isSunday(dateStr) ? addDays(dateStr, 1) : dateStr;
+}
+
 // Same field the ops dashboard's own "entry date" picker fills — the
 // date prefix of sales_order_id itself (see place-order), so a customer
 // can ask for delivery on a future day, not just today. Same forward
@@ -100,7 +109,7 @@ function initDeliveryDate() {
   const today = todayIST();
   el.min = today;
   el.max = addDays(today, 15);
-  if (!el.value) el.value = today;
+  if (!el.value) el.value = skipSunday(today);
 }
 
 // "Deliver before" starts disabled/unset — requesting one is a deliberate
@@ -269,7 +278,14 @@ function saveDraft() {
 ['society', 'door', 'phone', 'notes'].forEach(id => {
   document.getElementById(id).addEventListener('blur', saveDraft);
 });
-document.getElementById('delivery-date').addEventListener('change', saveDraft);
+document.getElementById('delivery-date').addEventListener('change', function () {
+  if (isSunday(this.value)) {
+    this.value = skipSunday(this.value);
+    showErr('We don’t deliver on Sundays — moved to the next available day.');
+    setTimeout(hideErr, 4000);
+  }
+  saveDraft();
+});
 
 async function loadPrices() {
   const cart = getCart();
