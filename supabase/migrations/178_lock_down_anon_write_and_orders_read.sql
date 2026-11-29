@@ -5,8 +5,8 @@
 -- anon — and the storefront (fully public, no login) uses that exact same
 -- anon key. Net effect before this migration: anyone on the internet could
 -- read every order ever placed via a direct REST call (no phone number,
--- no login needed), and could write/delete catalog, communities and
--- clusters rows the same way, bypassing every app UI entirely.
+-- no login needed), and could write/delete catalog and communities rows
+-- the same way, bypassing every app UI entirely.
 --
 -- The ops dashboard logs staff in with real Supabase accounts
 -- (sb.auth.signInWithPassword — parser.html) and therefore runs as
@@ -51,13 +51,6 @@ create policy "communities_write" on public.communities for insert to authentica
 create policy "communities_update" on public.communities for update to authenticated using (true) with check (true);
 create policy "communities_delete" on public.communities for delete to authenticated using (true);
 
--- ── clusters: same open-write pattern (migration 054). The storefront
--- never touches this table, but it was exploitable the same way via a
--- direct REST call with the public anon key — fixed alongside the others
--- since it's the identical root cause.
-drop policy if exists "clusters_write" on public.clusters;
-drop policy if exists "clusters_update" on public.clusters;
-drop policy if exists "clusters_delete" on public.clusters;
-create policy "clusters_write" on public.clusters for insert to authenticated with check (true);
-create policy "clusters_update" on public.clusters for update to authenticated using (true) with check (true);
-create policy "clusters_delete" on public.clusters for delete to authenticated using (true);
+-- Note: clusters (migration 054) had this same open-write pattern, but it
+-- was fully retired in migration 158 (Somya moved delivery grouping to
+-- sequences instead) — the table no longer exists, nothing to fix there.
