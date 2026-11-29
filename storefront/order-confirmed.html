@@ -35,16 +35,16 @@ function escH(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;'
 
 // Only shows anything when the customer actually set a preferred time at
 // checkout — no general delivery-window claim for everyone else. Comes
-// straight from orders.deliver_by via the same anon-readable lookup view
-// the rest of the storefront already uses — no new endpoint needed.
+// from a narrow RPC (migration 178) scoped to exactly this sales_order_id
+// — order_customer_lookup itself is no longer anon-readable.
 async function showDeliveryWindow() {
   const box = document.getElementById('delivery-window-note');
   const salesOrderId = new URLSearchParams(location.search).get('id');
   let deliverBy = null;
   if (salesOrderId) {
     try {
-      const { data } = await sb.from('order_customer_lookup').select('deliver_by').eq('sales_order_id', salesOrderId).maybeSingle();
-      deliverBy = data?.deliver_by || null;
+      const { data } = await sb.rpc('get_order_deliver_by', { p_sales_order_id: salesOrderId });
+      deliverBy = data?.[0]?.deliver_by || null;
     } catch {}
   }
   if (!deliverBy) { box.style.display = 'none'; return; }
