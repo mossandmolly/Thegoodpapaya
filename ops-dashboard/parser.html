@@ -203,6 +203,9 @@ body{font-family:'DM Sans',system-ui,sans-serif;background:#ffffff;color:#2b2320
 .vp-sortable:hover{color:#2d6b2d}
 .vp-sort-ind{margin-left:4px;font-size:10px}
 .catalog-sync-alert{font-size:18px;font-weight:800;color:#b3261e;margin-bottom:10px}
+.at-capacity-bar{display:flex;align-items:center;gap:8px;padding:8px 14px;border-radius:8px;margin-bottom:10px;font-size:13px;font-weight:700;cursor:pointer;background:#f5efe4;color:#6b5f52;transition:background .15s,color .15s}
+.at-capacity-bar.active{background:#b3261e;color:#fff}
+.at-capacity-bar input{cursor:pointer}
 .deliver-by-badge{display:inline-block;border-radius:12px;padding:2px 10px;font-size:10px;font-weight:700;letter-spacing:0.3px;vertical-align:middle;color:#ffffff;background:#b3261e}
 .deliver-by-badge.deliver-by-default{background:#8a7a6a}
 .invoice-downloaded-badge{display:inline-block;border-radius:12px;padding:2px 10px;font-size:10px;font-weight:700;letter-spacing:0.3px;vertical-align:middle;color:#ffffff;background:#2d6b2d}
@@ -789,6 +792,10 @@ body{font-family:'DM Sans',system-ui,sans-serif;background:#ffffff;color:#2b2320
       <button type="button" class="date-nav-btn" id="to-date-next" onclick="setViewDate(addDays(viewDate,1))" title="Next day">›</button>
     </div>
   </div>
+  <label class="at-capacity-bar" id="at-capacity-bar">
+    <input type="checkbox" id="at-capacity-checkbox" onchange="toggleAtCapacity(this.checked)">
+    At capacity — new orders may move to tomorrow (shows a heads-up on the order-confirmation page)
+  </label>
   <div id="catalog-sync-banner"></div>
   <input type="text" class="pk-search" id="to-search" placeholder="🔍 Search society, customer, or fruit...">
   <div id="to-summary-pills" class="filter-pills status-pills"></div>
@@ -4135,6 +4142,24 @@ async function loadCatalogSyncBanner(){
     :'<div class="catalog-sync-alert">⚠ Catalog has never been synced — click 💰 Catalog above now</div>';
 }
 
+// Reflects app_settings.at_capacity (migration 179) into the toggle's
+// checked state + the bar's own red/neutral styling. Re-read on every
+// loadTodaysOrders refresh (same as loadCatalogSyncBanner) so it stays in
+// sync if another logged-in staff member flips it from their own screen.
+async function loadAtCapacityBar(){
+  const{data,error}=await sb.from('app_settings').select('value').eq('key','at_capacity').maybeSingle();
+  const on=!error&&data?.value==='true';
+  const checkbox=document.getElementById('at-capacity-checkbox');
+  const bar=document.getElementById('at-capacity-bar');
+  if(checkbox)checkbox.checked=on;
+  if(bar)bar.classList.toggle('active',on);
+}
+async function toggleAtCapacity(on){
+  const{error}=await sb.from('app_settings').upsert({key:'at_capacity',value:on?'true':'false'});
+  if(error){alert('Could not update: '+error.message);}
+  document.getElementById('at-capacity-bar')?.classList.toggle('active',on);
+}
+
 async function loadTodaysOrders(){
   const list=document.getElementById('to-list');
   const tomorrowDate=addDays(CALENDAR_TODAY,1);
@@ -4151,6 +4176,7 @@ async function loadTodaysOrders(){
     fetchAllOrderItems(q=>q.like('sales_order_id',viewDate+'-%')),
     fetchAllCustomerLookupByDatePrefix(viewDate),
     loadCatalogSyncBanner().catch(e=>console.error('Could not load catalog sync status',e)),
+    loadAtCapacityBar().catch(e=>console.error('Could not load at-capacity flag',e)),
   ]);
   if(error){list.innerHTML='<div class="to-empty">'+escH(error.message)+'</div>';return;}
 
