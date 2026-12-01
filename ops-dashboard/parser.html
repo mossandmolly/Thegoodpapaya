@@ -8002,7 +8002,7 @@ const IDLE_GAP_SEC=10*60;
 const PACK_TIME_CAP_SEC=5*60;
 function computePackerActivity(doneSortedByPackedAt){
   const n=doneSortedByPackedAt.length;
-  if(!n)return{itemCount:0,spanSec:0,activeSec:0,idleSec:0,gapCount:0};
+  if(!n)return{itemCount:0,spanSec:0,activeSec:0,idleSec:0,gapCount:0,firstPackedAt:null,lastPackedAt:null};
   const first=new Date(doneSortedByPackedAt[0].packed_at);
   const last=new Date(doneSortedByPackedAt[n-1].packed_at);
   let activeSec=0,idleSec=0,gapCount=0;
@@ -8012,7 +8012,8 @@ function computePackerActivity(doneSortedByPackedAt){
     else activeSec+=gapSec;
     gapCount++;
   }
-  return{itemCount:n,spanSec:(last-first)/1000,activeSec,idleSec,gapCount};
+  return{itemCount:n,spanSec:(last-first)/1000,activeSec,idleSec,gapCount,
+    firstPackedAt:doneSortedByPackedAt[0].packed_at,lastPackedAt:doneSortedByPackedAt[n-1].packed_at};
 }
 
 // perPacker only includes people who packed at least one item today —
@@ -8069,12 +8070,14 @@ function renderOverallPackingStats(){
       '<div class="pk-packing-stat-tile"><div class="v">'+(stats.avgTimeInStoreSec!=null?escH(formatDurationShort(stats.avgTimeInStoreSec*1000)):'—')+'</div><div class="l">Avg time in store / person</div></div>'+
     '</div>'+
     '<table class="pk-packing-stats-table">'+
-      '<tr><th>Packer</th><th>Bags</th><th>Packing time (active)</th><th>Idle time</th><th>Overall time clocked</th></tr>'+
+      '<tr><th>Packer</th><th>Bags</th><th>Packing time (active)</th><th>Idle time</th><th>Overall time clocked</th><th>First item</th><th>Last item</th></tr>'+
       sorted.map(r=>
         '<tr><td>'+escH(r.name)+'</td><td>'+r.itemCount+'</td>'+
         '<td>'+escH(formatDurationShort(r.activeSec*1000))+'</td>'+
         '<td>'+(r.idleSec>0?'<span class="pk-idle-link" onclick="openIdleGapsModal(\''+r.id+'\')">'+escH(formatDurationShort(r.idleSec*1000))+' ▸</span>':'—')+'</td>'+
-        '<td>'+escH(formatDurationShort(r.spanSec*1000))+'</td></tr>'
+        '<td>'+escH(formatDurationShort(r.spanSec*1000))+'</td>'+
+        '<td>'+(r.firstPackedAt?escH(new Date(r.firstPackedAt).toLocaleTimeString('en-IN',{hour:'numeric',minute:'2-digit'})):'—')+'</td>'+
+        '<td>'+(r.lastPackedAt?escH(new Date(r.lastPackedAt).toLocaleTimeString('en-IN',{hour:'numeric',minute:'2-digit'})):'—')+'</td></tr>'
       ).join('')+
     '</table>'+
     '<div style="font-size:10.5px;color:#8a7a6a;margin-top:6px">Any single gap over 10 min counts 5 min as packing (we assume some genuine packing happened) — only the remainder counts as idle. Overall time clocked = packing + idle, always.</div>'+
