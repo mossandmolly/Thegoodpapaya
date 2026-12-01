@@ -8066,14 +8066,15 @@ function renderOverallPackingStats(){
       '<div class="pk-packing-stat-tile"><div class="v">'+(stats.avgTimeInStoreSec!=null?escH(formatDurationShort(stats.avgTimeInStoreSec*1000)):'—')+'</div><div class="l">Avg time in store / person</div></div>'+
     '</div>'+
     '<table class="pk-packing-stats-table">'+
-      '<tr><th>Packer</th><th>Total packs</th><th>Overall time/item</th><th>Packing time (active)</th><th>Overall time clocked</th><th>Idle time</th><th>First item</th><th>Last item</th></tr>'+
+      '<tr><th>Packer</th><th>Total packs</th><th>Time/item (active)</th><th>Time/item (overall)</th><th>Packing time (active)</th><th>Overall time clocked</th><th>Idle time</th><th>First item</th><th>Last item</th></tr>'+
       sorted.map(r=>
-        // "Overall time/item" is deliberately the RAW span ÷ total packs —
-        // same first-to-last/item-count definition as the Team tab's
-        // existing per-packer avg-rate bars above (uncapped, idle time
-        // included) — so it sits next to the capped active/idle columns
-        // as the "before any idle adjustment" comparison point.
+        // Both per-item columns divide by the SAME denominator — total
+        // packs — so they're directly comparable: "active" is the capped
+        // active total ÷ packs, "overall" is the raw clocked span ÷
+        // packs (uncapped, idle time included, same definition as the
+        // Team tab's existing per-packer avg-rate bars above).
         '<tr><td><span class="pk-packer-name-link" onclick="openPackerItemsModal(\''+r.id+'\')">'+escH(r.name)+' ▸</span></td><td>'+r.itemCount+'</td>'+
+        '<td>'+(r.itemCount?escH(formatPackRate(r.activeSec/r.itemCount)):'—')+'</td>'+
         '<td>'+(r.itemCount?escH(formatPackRate(r.spanSec/r.itemCount)):'—')+'</td>'+
         '<td>'+escH(formatDurationShort(r.activeSec*1000))+'</td>'+
         '<td>'+escH(formatDurationShort(r.spanSec*1000))+'</td>'+
