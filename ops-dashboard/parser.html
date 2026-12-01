@@ -509,6 +509,7 @@ body{font-family:'DM Sans',system-ui,sans-serif;background:#ffffff;color:#2b2320
 .pk-packing-stats-table th{text-align:left;font-size:10px;text-transform:uppercase;letter-spacing:0.4px;color:#8a7a6a;padding:4px 6px;border-bottom:1px solid #eee0d0}
 .pk-packing-stats-table td{padding:4px 6px;border-bottom:1px solid #f5efe4}
 .pk-idle-link{color:#b3261e;font-weight:700;cursor:pointer;text-decoration:underline}
+.pk-packer-name-link{color:#2d6b2d;font-weight:700;cursor:pointer;text-decoration:underline}
 .pk-team-bar-row{display:flex;align-items:center;gap:8px;margin-bottom:5px}
 .pk-team-bar-row:last-child{margin-bottom:0}
 .pk-team-bar-label{font-size:11px;color:#2b2320;flex:0 0 120px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -8072,7 +8073,7 @@ function renderOverallPackingStats(){
     '<table class="pk-packing-stats-table">'+
       '<tr><th>Packer</th><th>Bags</th><th>Packing time (active)</th><th>Idle time</th><th>Overall time clocked</th><th>First item</th><th>Last item</th></tr>'+
       sorted.map(r=>
-        '<tr><td>'+escH(r.name)+'</td><td>'+r.itemCount+'</td>'+
+        '<tr><td><span class="pk-packer-name-link" onclick="openPackerItemsModal(\''+r.id+'\')">'+escH(r.name)+' ▸</span></td><td>'+r.itemCount+'</td>'+
         '<td>'+escH(formatDurationShort(r.activeSec*1000))+'</td>'+
         '<td>'+(r.idleSec>0?'<span class="pk-idle-link" onclick="openIdleGapsModal(\''+r.id+'\')">'+escH(formatDurationShort(r.idleSec*1000))+' ▸</span>':'—')+'</td>'+
         '<td>'+escH(formatDurationShort(r.spanSec*1000))+'</td>'+
@@ -8098,6 +8099,42 @@ function formatPackedAtWithDateIfNeeded(iso){
 
 function closeIdleGapsModal(){
   document.getElementById('idle-gaps-modal').classList.add('hidden');
+}
+
+// Full per-item time list for one packer, in packed order — every item
+// gets the same capped attribution computePackerActivity uses (gap since
+// the previous item, capped at 5 min if that gap was over the 10-min
+// idle threshold). The very first item has no preceding gap at all.
+function computeItemTimes(doneSortedByPackedAt){
+  return doneSortedByPackedAt.map((item,i)=>{
+    if(i===0)return{itemName:item.item_name,packedAt:item.packed_at,timeSec:null,capped:false};
+    const gapSec=(new Date(item.packed_at)-new Date(doneSortedByPackedAt[i-1].packed_at))/1000;
+    const capped=gapSec>IDLE_GAP_SEC;
+    return{itemName:item.item_name,packedAt:item.packed_at,timeSec:capped?PACK_TIME_CAP_SEC:gapSec,capped};
+  });
+}
+
+// Reuses the idle-gaps modal shell (same elements) for a different view —
+// every item this packer packed, not just the ones with an idle gap
+// before them.
+function openPackerItemsModal(packerId){
+  const packer=packersCache.find(p=>p.id===packerId);
+  if(!packer)return;
+  const done=computePackerTimeline(packer.name).done;
+  const items=computeItemTimes(done);
+
+  document.getElementById('idle-gaps-title').textContent=packer.name+' — items packed ('+items.length+')';
+  document.getElementById('idle-gaps-top3').innerHTML='';
+  document.getElementById('idle-gaps-list').innerHTML=
+    '<table class="pk-packing-stats-table"><tr><th>Item</th><th>Time</th><th>Packed at</th></tr>'+
+    items.map(it=>
+      '<tr><td>'+escH(it.itemName)+'</td>'+
+      '<td>'+(it.timeSec!=null?escH(formatPackRate(it.timeSec))+(it.capped?' <span class="pk-idle-link" style="cursor:default;text-decoration:none">(capped)</span>':''):'<span style="color:#8a7a6a">first item</span>')+'</td>'+
+      '<td>'+escH(formatPackedAtWithDateIfNeeded(it.packedAt))+'</td></tr>'
+    ).join('')+
+    '</table>';
+
+  document.getElementById('idle-gaps-modal').classList.remove('hidden');
 }
 
 // Recomputes fresh from packerItems rather than reading any stored
