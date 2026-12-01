@@ -8071,12 +8071,24 @@ function renderOverallPackingStats(){
         '<td>'+escH(formatDurationShort(r.activeSec*1000))+'</td>'+
         '<td>'+(r.idleSec>0?'<span class="pk-idle-link" onclick="openIdleGapsModal(\''+r.id+'\')">'+escH(formatDurationShort(r.idleSec*1000))+' ▸</span>':'—')+'</td>'+
         '<td>'+escH(formatDurationShort(r.spanSec*1000))+'</td>'+
-        '<td>'+(r.firstPackedAt?escH(new Date(r.firstPackedAt).toLocaleTimeString('en-IN',{hour:'numeric',minute:'2-digit'})):'—')+'</td>'+
-        '<td>'+(r.lastPackedAt?escH(new Date(r.lastPackedAt).toLocaleTimeString('en-IN',{hour:'numeric',minute:'2-digit'})):'—')+'</td></tr>'
+        '<td>'+(r.firstPackedAt?escH(formatPackedAtWithDateIfNeeded(r.firstPackedAt)):'—')+'</td>'+
+        '<td>'+(r.lastPackedAt?escH(formatPackedAtWithDateIfNeeded(r.lastPackedAt)):'—')+'</td></tr>'
       ).join('')+
     '</table>'+
     '<div style="font-size:10.5px;color:#8a7a6a;margin-top:6px">Any single gap over 10 min counts 5 min as packing (we assume some genuine packing happened) — only the remainder counts as idle. Overall time clocked = packing + idle, always.</div>'+
   '</div>';
+}
+
+// packed_at should always fall on the IST calendar day being viewed — if
+// it doesn't (a stale/incorrect timestamp, or a genuinely very late
+// next-morning pack), that's exactly the kind of thing worth surfacing,
+// not hiding by only ever showing the time of day. Same +330min IST
+// conversion used elsewhere on this page (CALENDAR_TODAY etc.).
+function formatPackedAtWithDateIfNeeded(iso){
+  const d=new Date(iso);
+  const istDateStr=new Date(d.getTime()+330*60*1000).toISOString().slice(0,10);
+  const timeStr=d.toLocaleTimeString('en-IN',{hour:'numeric',minute:'2-digit'});
+  return istDateStr===viewDate?timeStr:(d.toLocaleDateString('en-IN',{day:'numeric',month:'short'})+' '+timeStr);
 }
 
 function closeIdleGapsModal(){
@@ -8108,7 +8120,7 @@ function openIdleGapsModal(packerId){
     gaps.map(g=>
       '<tr><td>'+escH(formatDurationShort(g.gapSec*1000))+'</td><td>'+escH(g.itemName)+'</td>'+
       '<td>'+escH(formatDurationShort(g.idleSec*1000))+'</td>'+
-      '<td>'+escH(new Date(g.endedAt).toLocaleTimeString('en-IN',{hour:'numeric',minute:'2-digit'}))+'</td></tr>'
+      '<td>'+escH(formatPackedAtWithDateIfNeeded(g.endedAt))+'</td></tr>'
     ).join('')+
     '</table>';
 
