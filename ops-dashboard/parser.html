@@ -497,6 +497,17 @@ body{font-family:'DM Sans',system-ui,sans-serif;background:#ffffff;color:#2b2320
 .pk-legend-swatch{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:4px;vertical-align:middle}
 .pk-legend-done{background:#2d6b2d}
 .pk-legend-pending{background:#c9a227}
+/* Overall packing stats panel — same card look as pk-team-summary, its
+   own stat-tile row up top plus a per-packer active/idle breakdown
+   table below. */
+.pk-packing-stats{margin-bottom:14px;padding:10px 12px;background:#fdf8f3;border:1px solid #eee0d0;border-radius:10px;grid-column:1/-1}
+.pk-packing-stats-tiles{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:10px}
+.pk-packing-stat-tile{flex:1 1 140px;background:#fff;border:1px solid #eee0d0;border-radius:8px;padding:8px 10px}
+.pk-packing-stat-tile .v{font-size:17px;font-weight:800;color:#2b2320}
+.pk-packing-stat-tile .l{font-size:10px;color:#8a7a6a;margin-top:2px}
+.pk-packing-stats-table{width:100%;border-collapse:collapse;font-size:12px}
+.pk-packing-stats-table th{text-align:left;font-size:10px;text-transform:uppercase;letter-spacing:0.4px;color:#8a7a6a;padding:4px 6px;border-bottom:1px solid #eee0d0}
+.pk-packing-stats-table td{padding:4px 6px;border-bottom:1px solid #f5efe4}
 .pk-team-bar-row{display:flex;align-items:center;gap:8px;margin-bottom:5px}
 .pk-team-bar-row:last-child{margin-bottom:0}
 .pk-team-bar-label{font-size:11px;color:#2b2320;flex:0 0 120px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -7953,6 +7964,72 @@ function avgPackSecondsPerItemByCategory(doneSortedByPackedAt,wantVeg){
   return avgPackSecondsForFilter(doneSortedByPackedAt,i=>isVegItem(i)===wantVeg);
 }
 
+// Overall packing stats panel (Team tab) — per Somya: any gap between two
+// consecutive items packed by the SAME person of more than 10 minutes is
+// idle time, not packing time, and gets excluded from their active total.
+// A gap that's <=10 min is attributed to the item it ended at, same
+// "gap belongs to the item it finished" convention avgPackSecondsForFilter
+// already uses elsewhere on this tab.
+const IDLE_GAP_SEC=10*60;
+function computePackerActivity(doneSortedByPackedAt){
+  const n=doneSortedByPackedAt.length;
+  if(!n)return{itemCount:0,spanSec:0,activeSec:0,idleSec:0,activeGapCount:0};
+  const first=new Date(doneSortedByPackedAt[0].packed_at);
+  const last=new Date(doneSortedByPackedAt[n-1].packed_at);
+  let activeSec=0,idleSec=0,activeGapCount=0;
+  for(let i=1;i<n;i++){
+    const gapSec=(new Date(doneSortedByPackedAt[i].packed_at)-new Date(doneSortedByPackedAt[i-1].packed_at))/1000;
+    if(gapSec>IDLE_GAP_SEC)idleSec+=gapSec;
+    else{activeSec+=gapSec;activeGapCount++;}
+  }
+  return{itemCount:n,spanSec:(last-first)/1000,activeSec,idleSec,activeGapCount};
+}
+
+// perPacker only includes people who packed at least one item today —
+// nothing to measure for someone who packed nothing. "Time in store"
+// (the raw first-to-last span, idle time included) only makes sense with
+// at least 2 items — one item has no span at all — so that one average
+// is computed over a possibly-smaller set than perPacker itself.
+function computeOverallPackingStats(){
+  const perPacker=packersCache.map(p=>{
+    const done=computePackerTimeline(p.name).done;
+    return{name:p.name,...computePackerActivity(done)};
+  }).filter(r=>r.itemCount>0);
+
+  const totalBags=perPacker.reduce((s,r)=>s+r.itemCount,0);
+  const totalActiveSec=perPacker.reduce((s,r)=>s+r.activeSec,0);
+  const totalActiveGapCount=perPacker.reduce((s,r)=>s+r.activeGapCount,0);
+  const overallSecPerItem=totalActiveGapCount?totalActiveSec/totalActiveGapCount:null;
+
+  const spans=perPacker.filter(r=>r.itemCount>=2).map(r=>r.spanSec);
+  const avgTimeInStoreSec=spans.length?spans.reduce((s,v)=>s+v,0)/spans.length:null;
+
+  return{perPacker,totalBags,overallSecPerItem,totalActiveSec,avgTimeInStoreSec};
+}
+
+function renderOverallPackingStats(){
+  const stats=computeOverallPackingStats();
+  if(!stats.perPacker.length)return '';
+  const sorted=[...stats.perPacker].sort((a,b)=>b.activeSec-a.activeSec);
+  return '<div class="pk-packing-stats">'+
+    '<div class="pk-team-col-header" style="margin-bottom:8px">📦 Overall Packing Stats</div>'+
+    '<div class="pk-packing-stats-tiles">'+
+      '<div class="pk-packing-stat-tile"><div class="v">'+stats.totalBags+'</div><div class="l">Total bags packed</div></div>'+
+      '<div class="pk-packing-stat-tile"><div class="v">'+(stats.overallSecPerItem!=null?escH(formatPackRate(stats.overallSecPerItem)):'—')+'</div><div class="l">Overall packing time / item</div></div>'+
+      '<div class="pk-packing-stat-tile"><div class="v">'+escH(formatDurationShort(stats.totalActiveSec*1000))+'</div><div class="l">Total person-minutes (active)</div></div>'+
+      '<div class="pk-packing-stat-tile"><div class="v">'+(stats.avgTimeInStoreSec!=null?escH(formatDurationShort(stats.avgTimeInStoreSec*1000)):'—')+'</div><div class="l">Avg time in store / person</div></div>'+
+    '</div>'+
+    '<table class="pk-packing-stats-table">'+
+      '<tr><th>Packer</th><th>Bags</th><th>Packing time (active)</th><th>Idle time</th></tr>'+
+      sorted.map(r=>
+        '<tr><td>'+escH(r.name)+'</td><td>'+r.itemCount+'</td>'+
+        '<td>'+escH(formatDurationShort(r.activeSec*1000))+'</td>'+
+        '<td>'+(r.idleSec>0?escH(formatDurationShort(r.idleSec*1000)):'—')+'</td></tr>'
+      ).join('')+
+    '</table>'+
+  '</div>';
+}
+
 // Items nobody actually owns right now — no per-item override AND no
 // default Item -> Packer assignment for that fruit in Config. These never
 // show up in any packer's own column (effectivePackerIdForItem is null,
@@ -9051,6 +9128,7 @@ function renderPackerTeamView(){
 
   grid.innerHTML=
     renderLastCronRun()+
+    renderOverallPackingStats()+
     renderPackerCategoryToggles()+
     renderDailyFruitOverridePanel()+
     renderSequenceBoard()+
