@@ -1886,6 +1886,11 @@ function applyRoleRestrictions(){
     const el=document.getElementById('tab-images');
     if(el)el.style.display='none';
   }
+  // At Capacity bar — Somya only, same gate as Veg Performance/P&L.
+  if(!isVegPerfAllowed){
+    const el=document.getElementById('at-capacity-bar');
+    if(el)el.style.display='none';
+  }
   if(isBuyerRole){
     ['tab-parser','tab-live','tab-today','tab-packer','tab-delivery','tab-stock','tab-quickadd','tab-adhoc-pay'].forEach(id=>{
       const el=document.getElementById(id);
@@ -4159,6 +4164,7 @@ async function loadCatalogSyncBanner(){
 // loadTodaysOrders refresh (same as loadCatalogSyncBanner) so it stays in
 // sync if another logged-in staff member flips it from their own screen.
 async function loadAtCapacityBar(){
+  if(!isVegPerfAllowed)return; // Somya only — hidden by applyRoleRestrictions, nothing to load for anyone else
   const{data,error}=await sb.from('app_settings').select('value').eq('key','at_capacity').maybeSingle();
   const on=!error&&data?.value==='true';
   const checkbox=document.getElementById('at-capacity-checkbox');
