@@ -8041,16 +8041,17 @@ function computeOverallPackingStats(){
 
   const totalBags=perPacker.reduce((s,r)=>s+r.itemCount,0);
   const totalActiveSec=perPacker.reduce((s,r)=>s+r.activeSec,0);
-  const totalGapCount=perPacker.reduce((s,r)=>s+r.gapCount,0);
-  // Every gap now contributes SOME packing time (full if <=10 min, capped
-  // at 5 min if over) — so "time per item" divides by every gap, not
-  // just the ones that stayed under the idle threshold.
-  const overallSecPerItem=totalGapCount?totalActiveSec/totalGapCount:null;
+  const totalSpanSec=perPacker.reduce((s,r)=>s+r.spanSec,0);
+  // Same "divide by total packs" convention as the table's two per-packer
+  // columns — active (capped) vs overall (raw clocked span, uncapped,
+  // idle included) — aggregated across everyone instead of per person.
+  const secPerItemActive=totalBags?totalActiveSec/totalBags:null;
+  const secPerItemOverall=totalBags?totalSpanSec/totalBags:null;
 
   const spans=perPacker.filter(r=>r.itemCount>=2).map(r=>r.spanSec);
   const avgTimeInStoreSec=spans.length?spans.reduce((s,v)=>s+v,0)/spans.length:null;
 
-  return{perPacker,totalBags,overallSecPerItem,totalActiveSec,avgTimeInStoreSec};
+  return{perPacker,totalBags,secPerItemActive,secPerItemOverall,totalActiveSec,avgTimeInStoreSec};
 }
 
 function renderOverallPackingStats(){
@@ -8061,7 +8062,8 @@ function renderOverallPackingStats(){
     '<div class="pk-team-col-header" style="margin-bottom:8px">📦 Overall Packing Stats</div>'+
     '<div class="pk-packing-stats-tiles">'+
       '<div class="pk-packing-stat-tile"><div class="v">'+stats.totalBags+'</div><div class="l">Total bags packed</div></div>'+
-      '<div class="pk-packing-stat-tile"><div class="v">'+(stats.overallSecPerItem!=null?escH(formatPackRate(stats.overallSecPerItem)):'—')+'</div><div class="l">Overall packing time / item</div></div>'+
+      '<div class="pk-packing-stat-tile"><div class="v">'+(stats.secPerItemActive!=null?escH(formatPackRate(stats.secPerItemActive)):'—')+'</div><div class="l">Time/item (active)</div></div>'+
+      '<div class="pk-packing-stat-tile"><div class="v">'+(stats.secPerItemOverall!=null?escH(formatPackRate(stats.secPerItemOverall)):'—')+'</div><div class="l">Time/item (overall)</div></div>'+
       '<div class="pk-packing-stat-tile"><div class="v">'+escH(formatDurationShort(stats.totalActiveSec*1000))+'</div><div class="l">Total person-minutes (active)</div></div>'+
       '<div class="pk-packing-stat-tile"><div class="v">'+(stats.avgTimeInStoreSec!=null?escH(formatDurationShort(stats.avgTimeInStoreSec*1000)):'—')+'</div><div class="l">Avg time in store / person</div></div>'+
     '</div>'+
