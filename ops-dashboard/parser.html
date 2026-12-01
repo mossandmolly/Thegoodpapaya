@@ -7987,23 +7987,32 @@ function avgPackSecondsPerItemByCategory(doneSortedByPackedAt,wantVeg){
 
 // Overall packing stats panel (Team tab) — per Somya: any gap between two
 // consecutive items packed by the SAME person of more than 10 minutes is
-// idle time, not packing time, and gets excluded from their active total.
-// A gap that's <=10 min is attributed to the item it ended at, same
-// "gap belongs to the item it finished" convention avgPackSecondsForFilter
-// already uses elsewhere on this tab.
+// flagged. A gap that's <=10 min is counted as packing time in full,
+// attributed to the item it ended at (same "gap belongs to the item it
+// finished" convention avgPackSecondsForFilter already uses elsewhere on
+// this tab). A gap OVER 10 min is capped: PACK_TIME_CAP_SEC (5 min) of it
+// is credited as packing time for that item too — we believe some
+// genuine packing happened — and only the remainder counts as idle. This
+// is deliberately separate from avgPackSecondsPerItem/avgPackSecondsFor-
+// Filter above (the Team tab's existing per-packer/fruit-veg avg-rate
+// bars), which stay on raw, uncapped gaps exactly as before — Somya
+// confirmed that one should keep using the plain "time clocked /
+// items packed" definition, idle time included.
 const IDLE_GAP_SEC=10*60;
+const PACK_TIME_CAP_SEC=5*60;
 function computePackerActivity(doneSortedByPackedAt){
   const n=doneSortedByPackedAt.length;
-  if(!n)return{itemCount:0,spanSec:0,activeSec:0,idleSec:0,activeGapCount:0};
+  if(!n)return{itemCount:0,spanSec:0,activeSec:0,idleSec:0,gapCount:0};
   const first=new Date(doneSortedByPackedAt[0].packed_at);
   const last=new Date(doneSortedByPackedAt[n-1].packed_at);
-  let activeSec=0,idleSec=0,activeGapCount=0;
+  let activeSec=0,idleSec=0,gapCount=0;
   for(let i=1;i<n;i++){
     const gapSec=(new Date(doneSortedByPackedAt[i].packed_at)-new Date(doneSortedByPackedAt[i-1].packed_at))/1000;
-    if(gapSec>IDLE_GAP_SEC)idleSec+=gapSec;
-    else{activeSec+=gapSec;activeGapCount++;}
+    if(gapSec>IDLE_GAP_SEC){activeSec+=PACK_TIME_CAP_SEC;idleSec+=gapSec-PACK_TIME_CAP_SEC;}
+    else activeSec+=gapSec;
+    gapCount++;
   }
-  return{itemCount:n,spanSec:(last-first)/1000,activeSec,idleSec,activeGapCount};
+  return{itemCount:n,spanSec:(last-first)/1000,activeSec,idleSec,gapCount};
 }
 
 // perPacker only includes people who packed at least one item today —
@@ -8012,14 +8021,17 @@ function computePackerActivity(doneSortedByPackedAt){
 // at least 2 items — one item has no span at all — so that one average
 // is computed over a possibly-smaller set than perPacker itself.
 // Every gap over 10 minutes, same "belongs to the item it ended at"
-// attribution as computePackerActivity, sorted longest-first — feeds the
-// idle-gaps popup (top 3 + full scrollable list).
+// attribution as computePackerActivity, sorted by raw gap length
+// (longest-first) — feeds the idle-gaps popup (top 3 + full scrollable
+// list). idleSec here is already net of the 5-min pack-time cap, so it
+// matches the revised idle-time column exactly; gapSec is the raw,
+// uncapped gap, shown alongside so it's clear how much got capped.
 function computeIdleGaps(doneSortedByPackedAt){
   const gaps=[];
   for(let i=1;i<doneSortedByPackedAt.length;i++){
     const prev=doneSortedByPackedAt[i-1],cur=doneSortedByPackedAt[i];
     const gapSec=(new Date(cur.packed_at)-new Date(prev.packed_at))/1000;
-    if(gapSec>IDLE_GAP_SEC)gaps.push({itemName:cur.item_name,prevItemName:prev.item_name,gapSec,endedAt:cur.packed_at});
+    if(gapSec>IDLE_GAP_SEC)gaps.push({itemName:cur.item_name,prevItemName:prev.item_name,gapSec,idleSec:gapSec-PACK_TIME_CAP_SEC,endedAt:cur.packed_at});
   }
   return gaps.sort((a,b)=>b.gapSec-a.gapSec);
 }
@@ -8032,8 +8044,11 @@ function computeOverallPackingStats(){
 
   const totalBags=perPacker.reduce((s,r)=>s+r.itemCount,0);
   const totalActiveSec=perPacker.reduce((s,r)=>s+r.activeSec,0);
-  const totalActiveGapCount=perPacker.reduce((s,r)=>s+r.activeGapCount,0);
-  const overallSecPerItem=totalActiveGapCount?totalActiveSec/totalActiveGapCount:null;
+  const totalGapCount=perPacker.reduce((s,r)=>s+r.gapCount,0);
+  // Every gap now contributes SOME packing time (full if <=10 min, capped
+  // at 5 min if over) — so "time per item" divides by every gap, not
+  // just the ones that stayed under the idle threshold.
+  const overallSecPerItem=totalGapCount?totalActiveSec/totalGapCount:null;
 
   const spans=perPacker.filter(r=>r.itemCount>=2).map(r=>r.spanSec);
   const avgTimeInStoreSec=spans.length?spans.reduce((s,v)=>s+v,0)/spans.length:null;
@@ -8054,13 +8069,15 @@ function renderOverallPackingStats(){
       '<div class="pk-packing-stat-tile"><div class="v">'+(stats.avgTimeInStoreSec!=null?escH(formatDurationShort(stats.avgTimeInStoreSec*1000)):'—')+'</div><div class="l">Avg time in store / person</div></div>'+
     '</div>'+
     '<table class="pk-packing-stats-table">'+
-      '<tr><th>Packer</th><th>Bags</th><th>Packing time (active)</th><th>Idle time</th></tr>'+
+      '<tr><th>Packer</th><th>Bags</th><th>Packing time (active)</th><th>Idle time</th><th>Overall time clocked</th></tr>'+
       sorted.map(r=>
         '<tr><td>'+escH(r.name)+'</td><td>'+r.itemCount+'</td>'+
         '<td>'+escH(formatDurationShort(r.activeSec*1000))+'</td>'+
-        '<td>'+(r.idleSec>0?'<span class="pk-idle-link" onclick="openIdleGapsModal(\''+r.id+'\')">'+escH(formatDurationShort(r.idleSec*1000))+' ▸</span>':'—')+'</td></tr>'
+        '<td>'+(r.idleSec>0?'<span class="pk-idle-link" onclick="openIdleGapsModal(\''+r.id+'\')">'+escH(formatDurationShort(r.idleSec*1000))+' ▸</span>':'—')+'</td>'+
+        '<td>'+escH(formatDurationShort(r.spanSec*1000))+'</td></tr>'
       ).join('')+
     '</table>'+
+    '<div style="font-size:10.5px;color:#8a7a6a;margin-top:6px">Any single gap over 10 min counts 5 min as packing (we assume some genuine packing happened) — only the remainder counts as idle. Overall time clocked = packing + idle, always.</div>'+
   '</div>';
 }
 
@@ -8082,16 +8099,17 @@ function openIdleGapsModal(packerId){
 
   const top3=gaps.slice(0,3);
   document.getElementById('idle-gaps-top3').innerHTML=
-    '<div style="font-size:11px;font-weight:700;color:#8a7a6a;margin-bottom:4px">Top '+top3.length+' longest gap'+(top3.length===1?'':'s')+'</div>'+
+    '<div style="font-size:11px;font-weight:700;color:#8a7a6a;margin-bottom:4px">Top '+top3.length+' longest gap'+(top3.length===1?'':'s')+' (raw)</div>'+
     top3.map((g,i)=>
-      '<div style="font-size:12.5px;margin-bottom:3px">#'+(i+1)+' — <b>'+escH(formatDurationShort(g.gapSec*1000))+'</b> before <b>'+escH(g.itemName)+'</b> (after '+escH(g.prevItemName)+')</div>'
+      '<div style="font-size:12.5px;margin-bottom:3px">#'+(i+1)+' — <b>'+escH(formatDurationShort(g.gapSec*1000))+'</b> before <b>'+escH(g.itemName)+'</b> (after '+escH(g.prevItemName)+') — 5m counted as packing, <b>'+escH(formatDurationShort(g.idleSec*1000))+' idle</b></div>'
     ).join('');
 
   document.getElementById('idle-gaps-list').innerHTML=
     '<div style="font-size:11px;font-weight:700;color:#8a7a6a;margin:10px 0 4px">All '+gaps.length+' gap'+(gaps.length===1?'':'s')+' over 10 min</div>'+
-    '<table class="pk-packing-stats-table"><tr><th>Gap</th><th>Before item</th><th>Time</th></tr>'+
+    '<table class="pk-packing-stats-table"><tr><th>Raw gap</th><th>Before item</th><th>Idle (after 5m cap)</th><th>Time</th></tr>'+
     gaps.map(g=>
       '<tr><td>'+escH(formatDurationShort(g.gapSec*1000))+'</td><td>'+escH(g.itemName)+'</td>'+
+      '<td>'+escH(formatDurationShort(g.idleSec*1000))+'</td>'+
       '<td>'+escH(new Date(g.endedAt).toLocaleTimeString('en-IN',{hour:'numeric',minute:'2-digit'}))+'</td></tr>'
     ).join('')+
     '</table>';
