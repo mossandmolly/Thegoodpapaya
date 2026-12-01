@@ -508,6 +508,7 @@ body{font-family:'DM Sans',system-ui,sans-serif;background:#ffffff;color:#2b2320
 .pk-packing-stats-table{width:100%;border-collapse:collapse;font-size:12px}
 .pk-packing-stats-table th{text-align:left;font-size:10px;text-transform:uppercase;letter-spacing:0.4px;color:#8a7a6a;padding:4px 6px;border-bottom:1px solid #eee0d0}
 .pk-packing-stats-table td{padding:4px 6px;border-bottom:1px solid #f5efe4}
+.pk-idle-link{color:#b3261e;font-weight:700;cursor:pointer;text-decoration:underline}
 .pk-team-bar-row{display:flex;align-items:center;gap:8px;margin-bottom:5px}
 .pk-team-bar-row:last-child{margin-bottom:0}
 .pk-team-bar-label{font-size:11px;color:#2b2320;flex:0 0 120px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -1143,6 +1144,20 @@ Banana, 15, 450"></textarea>
     <div class="modal-actions">
       <button class="btn-sec" id="pk-identity-cancel" style="margin-bottom:0">Cancel</button>
       <button class="btn-parse" id="pk-identity-confirm" style="margin-bottom:0">Confirm</button>
+    </div>
+  </div>
+</div>
+
+<!-- IDLE GAPS MODAL — opened by clicking a packer's idle-time cell on the
+     Team tab's Overall Packing Stats table. Content is built entirely in
+     JS (openIdleGapsModal) since it's per-packer, data-driven. -->
+<div class="modal-overlay hidden" id="idle-gaps-modal" onclick="if(event.target===this)closeIdleGapsModal()">
+  <div class="modal-box" style="max-width:420px">
+    <h3 id="idle-gaps-title">Idle gaps</h3>
+    <div id="idle-gaps-top3"></div>
+    <div id="idle-gaps-list" style="max-height:260px;overflow-y:auto"></div>
+    <div class="modal-actions">
+      <button class="btn-sec" onclick="closeIdleGapsModal()" style="margin-bottom:0">Close</button>
     </div>
   </div>
 </div>
@@ -7991,10 +8006,23 @@ function computePackerActivity(doneSortedByPackedAt){
 // (the raw first-to-last span, idle time included) only makes sense with
 // at least 2 items — one item has no span at all — so that one average
 // is computed over a possibly-smaller set than perPacker itself.
+// Every gap over 10 minutes, same "belongs to the item it ended at"
+// attribution as computePackerActivity, sorted longest-first — feeds the
+// idle-gaps popup (top 3 + full scrollable list).
+function computeIdleGaps(doneSortedByPackedAt){
+  const gaps=[];
+  for(let i=1;i<doneSortedByPackedAt.length;i++){
+    const prev=doneSortedByPackedAt[i-1],cur=doneSortedByPackedAt[i];
+    const gapSec=(new Date(cur.packed_at)-new Date(prev.packed_at))/1000;
+    if(gapSec>IDLE_GAP_SEC)gaps.push({itemName:cur.item_name,prevItemName:prev.item_name,gapSec,endedAt:cur.packed_at});
+  }
+  return gaps.sort((a,b)=>b.gapSec-a.gapSec);
+}
+
 function computeOverallPackingStats(){
   const perPacker=packersCache.map(p=>{
     const done=computePackerTimeline(p.name).done;
-    return{name:p.name,...computePackerActivity(done)};
+    return{id:p.id,name:p.name,...computePackerActivity(done)};
   }).filter(r=>r.itemCount>0);
 
   const totalBags=perPacker.reduce((s,r)=>s+r.itemCount,0);
@@ -8025,10 +8053,45 @@ function renderOverallPackingStats(){
       sorted.map(r=>
         '<tr><td>'+escH(r.name)+'</td><td>'+r.itemCount+'</td>'+
         '<td>'+escH(formatDurationShort(r.activeSec*1000))+'</td>'+
-        '<td>'+(r.idleSec>0?escH(formatDurationShort(r.idleSec*1000)):'—')+'</td></tr>'
+        '<td>'+(r.idleSec>0?'<span class="pk-idle-link" onclick="openIdleGapsModal(\''+r.id+'\')">'+escH(formatDurationShort(r.idleSec*1000))+' ▸</span>':'—')+'</td></tr>'
       ).join('')+
     '</table>'+
   '</div>';
+}
+
+function closeIdleGapsModal(){
+  document.getElementById('idle-gaps-modal').classList.add('hidden');
+}
+
+// Recomputes fresh from packerItems rather than reading any stored
+// snapshot — packerItems is already the single source of truth
+// computePackerTimeline/renderOverallPackingStats both read from, so this
+// always matches whatever the table is currently showing.
+function openIdleGapsModal(packerId){
+  const packer=packersCache.find(p=>p.id===packerId);
+  if(!packer)return;
+  const done=computePackerTimeline(packer.name).done;
+  const gaps=computeIdleGaps(done);
+
+  document.getElementById('idle-gaps-title').textContent=packer.name+' — idle time breakdown';
+
+  const top3=gaps.slice(0,3);
+  document.getElementById('idle-gaps-top3').innerHTML=
+    '<div style="font-size:11px;font-weight:700;color:#8a7a6a;margin-bottom:4px">Top '+top3.length+' longest gap'+(top3.length===1?'':'s')+'</div>'+
+    top3.map((g,i)=>
+      '<div style="font-size:12.5px;margin-bottom:3px">#'+(i+1)+' — <b>'+escH(formatDurationShort(g.gapSec*1000))+'</b> before <b>'+escH(g.itemName)+'</b> (after '+escH(g.prevItemName)+')</div>'
+    ).join('');
+
+  document.getElementById('idle-gaps-list').innerHTML=
+    '<div style="font-size:11px;font-weight:700;color:#8a7a6a;margin:10px 0 4px">All '+gaps.length+' gap'+(gaps.length===1?'':'s')+' over 10 min</div>'+
+    '<table class="pk-packing-stats-table"><tr><th>Gap</th><th>Before item</th><th>Time</th></tr>'+
+    gaps.map(g=>
+      '<tr><td>'+escH(formatDurationShort(g.gapSec*1000))+'</td><td>'+escH(g.itemName)+'</td>'+
+      '<td>'+escH(new Date(g.endedAt).toLocaleTimeString('en-IN',{hour:'numeric',minute:'2-digit'}))+'</td></tr>'
+    ).join('')+
+    '</table>';
+
+  document.getElementById('idle-gaps-modal').classList.remove('hidden');
 }
 
 // Items nobody actually owns right now — no per-item override AND no
