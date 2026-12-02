@@ -381,6 +381,13 @@ body{font-family:'DM Sans',system-ui,sans-serif;background:#ffffff;color:#2b2320
 .modal-overlay{position:fixed;inset:0;background:rgba(43,35,32,0.4);display:flex;align-items:center;justify-content:center;padding:20px;z-index:100}
 .modal-overlay.hidden{display:none}
 .modal-box{background:#ffffff;border-radius:12px;padding:20px;width:100%;max-width:340px;box-shadow:0 8px 30px rgba(43,35,32,0.2)}
+/* Move to Tomorrow / Add to Today's Orders modal — the item list can run
+   long, and modal-box itself has no height cap, so a long list used to
+   push the Cancel/Move buttons below the viewport with no way to scroll
+   down to them. Only the item list scrolls; title, select-all toggle,
+   and the action buttons stay fixed in place and always visible. */
+#mt-modal .modal-box{max-height:85vh;display:flex;flex-direction:column}
+#mt-items{overflow-y:auto;flex:1 1 auto;min-height:0}
 .modal-box h3{font-size:15px;font-weight:700;color:#2b2320;margin-bottom:14px}
 .modal-label{display:block;font-size:11px;text-transform:uppercase;letter-spacing:0.5px;color:#8a7a6a;margin-bottom:4px}
 .modal-box select,.modal-box input:not([type="checkbox"]),.modal-box textarea{width:100%;padding:9px 10px;border:1px solid #eee0d0;border-radius:8px;font-size:13px;color:#2b2320;font-family:inherit;margin-bottom:12px;background:#ffffff}
