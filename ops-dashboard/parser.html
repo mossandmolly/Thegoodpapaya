@@ -395,6 +395,11 @@ body{font-family:'DM Sans',system-ui,sans-serif;background:#ffffff;color:#2b2320
 .ac-item.ac-empty:hover{background:none}
 .modal-actions{display:flex;gap:8px;margin-top:4px}
 .modal-actions button{flex:1}
+/* Move/Add-to-Today modal: cap at viewport height and scroll only the item
+   list so the Cancel/Add buttons stay visible on long orders. */
+#mt-modal .modal-box{display:flex;flex-direction:column;max-height:calc(100vh - 40px);max-height:calc(100dvh - 40px)}
+#mt-items{flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;margin-bottom:12px;border-top:1px solid #f5efe6;border-bottom:1px solid #f5efe6}
+#mt-modal .modal-actions{flex-shrink:0}
 .mt-item-row{display:flex;align-items:center;gap:8px;padding:7px 0;font-size:13px;color:#2b2320;border-bottom:1px solid #f5efe6}
 .mt-item-row:last-child{border-bottom:none}
 .mt-item-row input{width:auto;margin:0}
