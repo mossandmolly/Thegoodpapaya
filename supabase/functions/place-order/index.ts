@@ -258,10 +258,32 @@ Deno.serve(async (req) => {
     // real customer from picking one (see skipSunday in checkout.html),
     // so landing here means a non-UI caller sent one; bump forward to the
     // very next day (Monday) rather than reject the order.
-    if (new Date(today + 'T00:00:00Z').getUTCDay() === 0) {
+    const bumpPastSunday = () => {
+      if (new Date(today + 'T00:00:00Z').getUTCDay() === 0) {
+        const d = new Date(today + 'T00:00:00Z');
+        d.setUTCDate(d.getUTCDate() + 1);
+        today = d.toISOString().slice(0, 10);
+      }
+    };
+    bumpPastSunday();
+
+    // Store closes to new same-day orders at 5:30pm IST — only matters
+    // when the resolved date is actually today (a future date the
+    // customer deliberately picked is untouched); bump to the next day
+    // and re-check Sunday since the bump itself could land on one.
+    // Checkout's own date picker already defaults to tomorrow past this
+    // time (see isPastCutoffIST in checkout.html), so this is the
+    // server-side backstop for a stale page or a non-UI caller.
+    const CUTOFF_MINUTES_IST = 17 * 60 + 30;
+    const nowIST = new Date(Date.now() + 330 * 60 * 1000);
+    const nowMinutesIST = nowIST.getUTCHours() * 60 + nowIST.getUTCMinutes();
+    let movedPastCutoff = false;
+    if (today === todayIST && nowMinutesIST >= CUTOFF_MINUTES_IST) {
       const d = new Date(today + 'T00:00:00Z');
       d.setUTCDate(d.getUTCDate() + 1);
       today = d.toISOString().slice(0, 10);
+      movedPastCutoff = true;
+      bumpPastSunday();
     }
 
     const supabase = createClient(env('SUPABASE_URL'), env('SUPABASE_SERVICE_ROLE_KEY'));
@@ -395,13 +417,13 @@ Deno.serve(async (req) => {
         .eq('sales_order_id', sales_order_id);
 
       return new Response(
-        JSON.stringify({ sales_order_id, payment_url: rzp.short_url }),
+        JSON.stringify({ sales_order_id, payment_url: rzp.short_url, delivery_date: today, moved_past_cutoff: movedPastCutoff }),
         { headers: { ...CORS, 'Content-Type': 'application/json' } },
       );
     }
 
     return new Response(
-      JSON.stringify({ sales_order_id }),
+      JSON.stringify({ sales_order_id, delivery_date: today, moved_past_cutoff: movedPastCutoff }),
       { headers: { ...CORS, 'Content-Type': 'application/json' } },
     );
 

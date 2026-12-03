@@ -6,21 +6,33 @@
 //
 // place-order saves a customer's checkout delivery note verbatim onto
 // order_items.delivery_instructions, synchronously, with zero added
-// latency. Turning that free text into a structured deliver_by/
-// deliver_after deadline needs an LLM call, which this cron does entirely
-// off the checkout request's lifetime — nothing on the client side, and
-// nothing tied to any individual request's lifetime (no
-// EdgeRuntime.waitUntil) — it just sweeps for anything not yet looked at.
+// latency. Turning that free text into (a) a structured deliver_by/
+// deliver_after deadline and (b) any item-specific PACKING instruction
+// buried in the same note ("send banana raw", "fruits should be semi
+// ripe") needs an LLM call, which this cron does entirely off the
+// checkout request's lifetime — nothing on the client side, and nothing
+// tied to any individual request's lifetime (no EdgeRuntime.waitUntil) —
+// it just sweeps for anything not yet looked at.
 //
 // Every non-empty note is sent to Claude, with no pre-filtering on
-// whether it looks time-related — deliberately, so a time phrased in a
-// way a pre-filter wouldn't anticipate is never silently dropped.
+// whether it looks time- or packing-related — deliberately, so either
+// kind of instruction phrased in a way a pre-filter wouldn't anticipate
+// is never silently dropped.
+//
+// A packing instruction Claude finds gets APPENDED to the matching
+// item(s)' order_items.description (never overwritten — a storefront
+// order can already carry a mode prefix / per-item note there from
+// checkout itself, see place-order). Claude is given the order's actual
+// item names and told to only ever use one of those exact names, so a
+// category reference ("fruits", "leafy greens") still resolves to real
+// items on this specific order rather than inventing one.
 //
 // orders.delivery_window_checked_at (migration 162) marks an order as
 // already looked at — set the moment a Claude call for it succeeds,
-// whether or not it actually found a time, so a note with no deadline in
-// it doesn't get re-sent to Claude every single run forever. Left null on
-// a failed Claude call so that order is simply retried on the next run.
+// whether or not it actually found anything, so a note with nothing
+// extractable in it doesn't get re-sent to Claude every single run
+// forever. Left null on a failed Claude call so that order is simply
+// retried on the next run.
 //
 // Required env vars:
 //   SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, CRON_SECRET, ANTHROPIC_API_KEY
@@ -45,33 +57,45 @@ const CORS = {
 // applies to its own scan.
 const LOOKBACK_HOURS = 48;
 
-const DELIVERY_WINDOW_SYSTEM_PROMPT = `You read a customer's free-text delivery note for a grocery order and extract any delivery deadline they stated.
+const DELIVERY_WINDOW_SYSTEM_PROMPT = `You read a customer's free-text delivery note for a grocery order and extract two kinds of things from it: any delivery deadline stated, and any item-specific PACKING instruction (how a specific item, or a category of items, should be selected/packed — ripeness, firmness, size, "no X", a substitution, etc).
+
+You are also given the exact list of item names actually on this order. Only attach a packing instruction to a name from that list, copied EXACTLY as given — never invent or rename an item. If the note refers to a category ("fruits", "vegetables", "leafy greens") rather than one named item, apply the instruction to every item in the given list that reasonably belongs to that category by ordinary grocery-store judgment (e.g. tomato/potato count as vegetables, not fruits, in this context).
 
 Return ONLY this JSON, no prose:
-{"deliver_by":"HH:MM"|null,"deliver_after":"HH:MM"|null}
+{"deliver_by":"HH:MM"|null,"deliver_after":"HH:MM"|null,"item_instructions":[{"item_name":"<exact name from the given list>","instruction":"<short packing instruction>"}]}
 
-Rules:
+Rules for deliver_by/deliver_after:
 - deliver_by is the LATEST time the order should arrive ("by 4pm", "before 6", "no later than 5:30").
 - deliver_after is the EARLIEST time the order should arrive ("after 6pm", "not before 11am", "only after 2").
 - "between X and Y" sets deliver_after to X and deliver_by to Y.
 - Use 24-hour "HH:MM". Deliveries only happen between 8:00 and 19:00 (8am-7pm) — so when no am/pm is stated, there is no real ambiguity: resolve the hour to whichever of its two possible readings actually falls within 8:00-19:00. ("by 4" can only mean 16:00, since 4:00 is before delivery hours even start. "by 9" can only mean 09:00, since 21:00 is after delivery hours end.) "noon" is 12:00, "midnight" is 00:00.
 - Vague time-of-day words with no actual clock time ("evening", "tonight", "morning", "ASAP", "soon") are NOT a deadline — only extract when a specific time is actually given.
-- If the text states no delivery-time deadline at all (e.g. "no onions please", "ring the bell twice", "leave at the gate"), return {"deliver_by":null,"deliver_after":null}.
-- Never invent a time that isn't actually stated or clearly implied.`;
+- Never invent a time that isn't actually stated or clearly implied.
+
+Rules for item_instructions:
+- Only include an item when the note actually says something about how it should be selected/packed. General delivery/logistics notes ("ring the bell twice", "leave at the gate", a time) are NOT packing instructions and must never appear here.
+- Keep each instruction short and specific (e.g. "pack raw/green, not ripe", "semi-ripe only", "firm, not soft", "skip if not fresh").
+- If nothing packing-related is in the note, return an empty array.
+- Never invent an instruction that isn't actually implied by the note.
+
+If the text has neither a deadline nor a packing instruction at all (e.g. "no onions please" with no onion on this order, or pure chit-chat), return {"deliver_by":null,"deliver_after":null,"item_instructions":[]}.`;
 
 function asHHMM(v: any): string | null {
   return typeof v === 'string' && /^\d{2}:\d{2}$/.test(v) ? v : null;
 }
 
-async function extractDeliveryWindow(notes: string): Promise<{ deliver_by: string | null; deliver_after: string | null }> {
+type ItemInstruction = { item_name: string; instruction: string };
+type ExtractResult = { deliver_by: string | null; deliver_after: string | null; item_instructions: ItemInstruction[] };
+
+async function extractDeliveryWindow(notes: string, itemNames: string[]): Promise<ExtractResult> {
   const anthropicRes = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: { 'x-api-key': env('ANTHROPIC_API_KEY'), 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
     body: JSON.stringify({
       model: 'claude-sonnet-4-6',
-      max_tokens: 100,
+      max_tokens: 400,
       system: DELIVERY_WINDOW_SYSTEM_PROMPT,
-      messages: [{ role: 'user', content: `Delivery note:\n"${notes.trim()}"` }],
+      messages: [{ role: 'user', content: `Items on this order:\n${itemNames.map(n => `- ${n}`).join('\n')}\n\nDelivery note:\n"${notes.trim()}"` }],
     }),
   });
   const aiData = await anthropicRes.json();
@@ -84,7 +108,13 @@ async function extractDeliveryWindow(notes: string): Promise<{ deliver_by: strin
     const m = raw.match(/\{[\s\S]*\}/);
     parsed = m ? JSON.parse(m[0]) : {};
   }
-  return { deliver_by: asHHMM(parsed.deliver_by), deliver_after: asHHMM(parsed.deliver_after) };
+  const itemNameSet = new Set(itemNames);
+  const item_instructions: ItemInstruction[] = Array.isArray(parsed.item_instructions)
+    ? parsed.item_instructions
+        .filter((r: any) => r && typeof r.item_name === 'string' && typeof r.instruction === 'string' && r.instruction.trim() && itemNameSet.has(r.item_name))
+        .map((r: any) => ({ item_name: r.item_name, instruction: r.instruction.trim() }))
+    : [];
+  return { deliver_by: asHHMM(parsed.deliver_by), deliver_after: asHHMM(parsed.deliver_after), item_instructions };
 }
 
 Deno.serve(async (req) => {
@@ -109,19 +139,27 @@ Deno.serve(async (req) => {
         { headers: { ...CORS, 'Content-Type': 'application/json' } });
     }
 
+    // Fetches every item on each candidate order (not just the ones with a
+    // note) — item_instructions needs the FULL item list to ground Claude's
+    // category matching ("fruits" has to resolve against every item
+    // actually on the order, not just the one row that happened to carry
+    // the shared delivery_instructions text).
     const { data: items, error: itemsErr } = await supabase
-      .from('order_items').select('sales_order_id, delivery_instructions')
-      .in('sales_order_id', candidateIds)
-      .not('delivery_instructions', 'is', null);
+      .from('order_items').select('id, sales_order_id, item_name, description, delivery_instructions')
+      .in('sales_order_id', candidateIds);
     if (itemsErr) throw new Error(itemsErr.message);
 
     // Every item on one order shares the same checkout-level note (see
-    // place-order) — one lookup per order is enough.
+    // place-order) — one lookup per order is enough for the note itself;
+    // the full row list per order is kept too, for item_instructions.
     const notesByOrder = new Map<string, string>();
+    const itemRowsByOrder = new Map<string, { id: string; item_name: string; description: string | null }[]>();
     for (const row of items ?? []) {
       const id = row.sales_order_id as string;
       const text = ((row.delivery_instructions as string) || '').trim();
       if (text && !notesByOrder.has(id)) notesByOrder.set(id, text);
+      if (!itemRowsByOrder.has(id)) itemRowsByOrder.set(id, []);
+      itemRowsByOrder.get(id)!.push({ id: row.id as string, item_name: row.item_name as string, description: row.description as string | null });
     }
 
     // Orders with no delivery_instructions at all (nothing typed at
@@ -141,12 +179,28 @@ Deno.serve(async (req) => {
 
     for (const [salesOrderId, notes] of toProcess) {
       try {
-        const { deliver_by, deliver_after } = await extractDeliveryWindow(notes);
+        const rows = itemRowsByOrder.get(salesOrderId) ?? [];
+        const itemNames = [...new Set(rows.map(r => r.item_name))];
+        const { deliver_by, deliver_after, item_instructions } = await extractDeliveryWindow(notes, itemNames);
+
+        // Appended, never overwritten — a storefront order's description
+        // can already hold a mode prefix / the customer's own per-item
+        // note from checkout (see place-order). Every row matching that
+        // item name on this order gets it (almost always exactly one).
+        for (const { item_name, instruction } of item_instructions) {
+          for (const row of rows.filter(r => r.item_name === item_name)) {
+            const newDescription = [row.description?.trim() || '', instruction].filter(Boolean).join(' · ');
+            const { error: descErr } = await supabase.from('order_items')
+              .update({ description: newDescription }).eq('id', row.id);
+            if (descErr) throw new Error(descErr.message);
+          }
+        }
+
         const { error } = await supabase.from('orders')
           .update({ deliver_by, deliver_after, delivery_window_checked_at: new Date().toISOString() })
           .eq('sales_order_id', salesOrderId);
         if (error) throw new Error(error.message);
-        if (deliver_by || deliver_after) updated.push(salesOrderId);
+        if (deliver_by || deliver_after || item_instructions.length) updated.push(salesOrderId);
       } catch (e: any) {
         // Left un-checked on purpose — picked up again next run instead of
         // silently losing a real deadline to a transient Claude/DB error.

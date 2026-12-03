@@ -99,6 +99,16 @@ function skipSunday(dateStr) {
   return isSunday(dateStr) ? addDays(dateStr, 1) : dateStr;
 }
 
+// Store closes to new same-day orders at 5:30pm IST — place-order enforces
+// this same cutoff server-side (the real source of truth, since a
+// browser's clock can't be trusted), this is just so the date picker
+// already shows the right default instead of offering "today" and then
+// silently getting overridden after submit.
+function isPastCutoffIST() {
+  const nowIST = new Date(Date.now() + 330 * 60 * 1000);
+  return nowIST.getUTCHours() * 60 + nowIST.getUTCMinutes() >= 17 * 60 + 30;
+}
+
 // Same field the ops dashboard's own "entry date" picker fills — the
 // date prefix of sales_order_id itself (see place-order), so a customer
 // can ask for delivery on a future day, not just today. Same forward
@@ -109,7 +119,7 @@ function initDeliveryDate() {
   const today = todayIST();
   el.min = today;
   el.max = addDays(today, 15);
-  if (!el.value) el.value = skipSunday(today);
+  if (!el.value) el.value = skipSunday(isPastCutoffIST() ? addDays(today, 1) : today);
 }
 
 // "Deliver before" starts disabled/unset — requesting one is a deliberate
@@ -405,7 +415,7 @@ async function placeOrder() {
     if (data.payment_url) {
       window.location.href = data.payment_url;
     } else {
-      window.location.href = 'order-confirmed.html?id=' + encodeURIComponent(data.sales_order_id);
+      window.location.href = 'order-confirmed.html?id=' + encodeURIComponent(data.sales_order_id) + (data.moved_past_cutoff ? '&moved=1' : '');
     }
   } catch (e) {
     showErr(e.message);
