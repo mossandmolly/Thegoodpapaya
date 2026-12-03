@@ -190,7 +190,12 @@ async function cancelItem(item_id, sales_order_id) {
   try {
     const res = await fetch(SUPABASE_URL + '/functions/v1/cancel-order-item', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      // apikey/Authorization satisfy Supabase's gateway-level JWT check —
+      // SUPABASE_ANON is the public anon key (config.js), safe to send from
+      // the browser; it's not what actually gates this function (see
+      // cancel-order-item's own phone-ownership check). Same pattern
+      // invoices.html already uses for its own edge function calls.
+      headers: { 'Content-Type': 'application/json', 'apikey': SUPABASE_ANON, 'Authorization': 'Bearer ' + SUPABASE_ANON },
       body: JSON.stringify({ sales_order_id, item_id, phone: lastLookupPhone }),
     });
     // A 404 with no JSON body (the function not being deployed yet, or a
