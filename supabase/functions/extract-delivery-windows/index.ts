@@ -59,7 +59,11 @@ const LOOKBACK_HOURS = 48;
 
 const DELIVERY_WINDOW_SYSTEM_PROMPT = `You read a customer's free-text delivery note for a grocery order and extract two kinds of things from it: any delivery deadline stated, and any item-specific PACKING instruction (how a specific item, or a category of items, should be selected/packed — ripeness, firmness, size, "no X", a substitution, etc).
 
-You are also given the exact list of item names actually on this order. Only attach a packing instruction to a name from that list, copied EXACTLY as given — never invent or rename an item. If the note refers to a category ("fruits", "vegetables", "leafy greens") rather than one named item, apply the instruction to every item in the given list that reasonably belongs to that category by ordinary grocery-store judgment (e.g. tomato/potato count as vegetables, not fruits, in this context).
+You are also given the exact list of item names actually on this order. Only attach a packing instruction to a name from that list, copied EXACTLY as given — never invent or rename an item.
+
+- Category reference ("fruits", "vegetables", "leafy greens") — apply to every item in the list that reasonably belongs to that category by ordinary grocery-store judgment (e.g. tomato/potato count as vegetables, not fruits, in this context).
+- Shortened/partial reference (the note says "gooseberry" and the list has "Cape gooseberry") — match it to that item ONLY if it unambiguously identifies exactly one item in the list.
+- If a shortened reference could plausibly mean more than one DIFFERENT item in the list — e.g. the note says "gooseberry" and the list has BOTH "Cape gooseberry" and "Amla" (Amla's own common English name is "Indian gooseberry", so a bare "gooseberry" is genuinely ambiguous between them) — do not guess and do not attach it to either one. An ambiguous reference is worse left out than silently attached to the wrong item.
 
 Return ONLY this JSON, no prose:
 {"deliver_by":"HH:MM"|null,"deliver_after":"HH:MM"|null,"item_instructions":[{"item_name":"<exact name from the given list>","instruction":"<short packing instruction>"}]}
