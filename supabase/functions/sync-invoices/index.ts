@@ -206,6 +206,14 @@ async function fetchInvoiceDetail(invoiceId: string): Promise<any> {
   const token = await getZohoToken();
   const res = await fetch(withOrg(`${zohoBase()}/invoices/${invoiceId}`), { headers: zohoHeaders(token) });
   const data = await res.json();
+  // Used to silently return undefined on any Zoho-side error (bad id,
+  // auth issue, etc.) — processInvoice's own `if (!detail) return;` then
+  // swallowed that as a no-op with nothing thrown and nothing logged, so
+  // a malformed id (or any real Zoho error) looked identical to success
+  // from the caller's side. Throwing here is what makes backfillByIds/
+  // backfillByNumbers/backfillMissing's own try/catch actually have
+  // something to catch and report.
+  if (!res.ok || !data.invoice) throw new Error(data?.message || `Zoho invoice ${invoiceId} not found (${res.status})`);
   return data.invoice;
 }
 
@@ -773,11 +781,13 @@ async function backfillMissing(dateStart: string, dateEnd: string) {
 // cleanup) would be a much bigger blast radius than actually wanted.
 async function backfillByIds(ids: string[]) {
   console.log(`[backfill] Processing ${ids.length} explicit invoice ID(s): ${ids.join(', ')}`);
+  const results: any[] = [];
   for (const id of ids) {
-    try { await processInvoice({ invoice_id: id }); }
-    catch (e: any) { console.error(`[backfill] Error on ${id}:`, e.message); }
+    try { await processInvoice({ invoice_id: id }); results.push({ id, outcome: 'ok' }); }
+    catch (e: any) { console.error(`[backfill] Error on ${id}:`, e.message); results.push({ id, outcome: 'error', error: e.message }); }
   }
   console.log('[backfill] Done.');
+  return results;
 }
 
 // Same scoped, nothing-else-touched behavior as backfillByIds, just
@@ -785,16 +795,20 @@ async function backfillByIds(ids: string[]) {
 // no orders row, no date range, needed from the caller at all.
 async function backfillByNumbers(numbers: string[]) {
   console.log(`[backfill] Resolving ${numbers.length} invoice number(s): ${numbers.join(', ')}`);
+  const results: any[] = [];
   for (const number of numbers) {
     try {
       const id = await fetchInvoiceIdByNumber(number);
-      if (!id) { console.error(`[backfill] ${number} not found in Zoho`); continue; }
+      if (!id) { results.push({ number, outcome: 'not_found_in_zoho' }); continue; }
       await processInvoice({ invoice_id: id });
+      results.push({ number, zoho_invoice_id: id, outcome: 'ok' });
     } catch (e: any) {
       console.error(`[backfill] Error on ${number}:`, e.message);
+      results.push({ number, outcome: 'error', error: e.message });
     }
   }
   console.log('[backfill] Done.');
+  return results;
 }
 
 // Read-only — lists every Zoho invoice in a date range for one customer
@@ -829,7 +843,13 @@ Deno.serve(async (req) => {
     } else if (mode === 'backfill-ids') {
       const ids = (new URL(req.url).searchParams.get('ids') ?? '').split(',').map(s => s.trim()).filter(Boolean);
       if (!ids.length) throw new Error('mode=backfill-ids needs ?ids=<zoho_invoice_id>[,<zoho_invoice_id>...]');
-      await backfillByIds(ids);
+      const results = await backfillByIds(ids);
+      return new Response(JSON.stringify({ ok: true, mode, results }), { headers: { 'Content-Type': 'application/json' } });
+    } else if (mode === 'backfill-numbers') {
+      const numbers = (new URL(req.url).searchParams.get('numbers') ?? '').split(',').map(s => s.trim()).filter(Boolean);
+      if (!numbers.length) throw new Error('mode=backfill-numbers needs ?numbers=<INV-XXXXXX>[,<INV-XXXXXX>...]');
+      const results = await backfillByNumbers(numbers);
+      return new Response(JSON.stringify({ ok: true, mode, results }), { headers: { 'Content-Type': 'application/json' } });
     } else if (mode === 'backfill-missing') {
       const params = new URL(req.url).searchParams;
       const since = params.get('since') ?? '';
