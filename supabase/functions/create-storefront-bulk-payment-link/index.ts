@@ -111,8 +111,13 @@ Deno.serve(async (req) => {
       .limit(1)
       .maybeSingle();
 
-    // Fewer than 2 pending invoices — a combined link no longer makes sense
-    // (1 invoice already has its own "Pay Now", 0 means nothing's owed).
+    // Zero pending invoices — nothing's owed, nothing to link. (Used to
+    // also bail out below 2, on the theory that a single invoice already
+    // has its own "Pay Now" — but that per-card link trusts a value
+    // cached from page load with no live check, and can go stale; this
+    // bulk path re-verifies server-side on every call and is the one
+    // that's never had that problem, so it's now used for 1+ as well,
+    // not just 2+.)
     // If a bulk link from an earlier, larger pending set is still sitting
     // active, it MUST be torn down here: something external (a rider
     // marking one order cash-collected, a reconcile pass, a manual Zoho
@@ -120,7 +125,7 @@ Deno.serve(async (req) => {
     // link's total no longer matches anything real — left alone, it would
     // still be a live, payable Razorpay link that double-credits whatever
     // it used to cover.
-    if (bySalesOrder.size < 2) {
+    if (bySalesOrder.size < 1) {
       if (existing) {
         try { await cancelPaymentLink(existing.razorpay_link_id, auth); }
         catch (e: any) { console.error('[create-storefront-bulk-payment-link] cancel (stale, <2 pending) failed:', e.message); }
