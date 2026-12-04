@@ -766,11 +766,36 @@ async function backfillByNumbers(numbers: string[]) {
   console.log('[backfill] Done.');
 }
 
+// Read-only — lists every Zoho invoice in a date range for one customer
+// (substring match against Zoho's own customer_name), straight from Zoho,
+// not from whatever's (or isn't) already synced locally. Never writes
+// anything; for answering "which of this customer's invoices exist in
+// Zoho at all in this window" before deciding what (if anything) needs
+// backfill-ids.
+async function listInvoicesForCustomer(customerSubstring: string, dateStart: string, dateEnd: string) {
+  const all = await fetchModifiedInvoices(dateStart, dateEnd);
+  const needle = customerSubstring.toLowerCase();
+  return all
+    .filter(inv => (inv.customer_name || '').toLowerCase().includes(needle))
+    .map(inv => ({
+      invoice_number: inv.invoice_number, invoice_id: inv.invoice_id,
+      date: inv.date, status: inv.status, balance: inv.balance, total: inv.total,
+    }));
+}
+
 // ── Edge Function handler ─────────────────────────────────────
 Deno.serve(async (req) => {
   try {
     const mode = new URL(req.url).searchParams.get('mode') ?? 'sync';
-    if (mode === 'backfill-ids') {
+    if (mode === 'list-by-customer') {
+      const params = new URL(req.url).searchParams;
+      const customer = params.get('customer') ?? '';
+      const since = params.get('since') ?? '';
+      const until = params.get('until') ?? todayIST();
+      if (!customer || !since) throw new Error('mode=list-by-customer needs ?customer=<name>&since=YYYY-MM-DD[&until=YYYY-MM-DD]');
+      const invoices = await listInvoicesForCustomer(customer, since, until);
+      return new Response(JSON.stringify({ ok: true, mode, count: invoices.length, invoices }), { headers: { 'Content-Type': 'application/json' } });
+    } else if (mode === 'backfill-ids') {
       const ids = (new URL(req.url).searchParams.get('ids') ?? '').split(',').map(s => s.trim()).filter(Boolean);
       if (!ids.length) throw new Error('mode=backfill-ids needs ?ids=<zoho_invoice_id>[,<zoho_invoice_id>...]');
       await backfillByIds(ids);
