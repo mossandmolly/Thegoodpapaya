@@ -741,6 +741,31 @@ async function reconcileOldInvoices(sinceOverride?: string, untilOverride?: stri
   console.log('[reconcile] Done.');
 }
 
+// Finds every Zoho invoice in a date range that has NO row at all yet in
+// invoice_line_items, and processes only those — anything already present
+// locally is never touched, whatever its balance/status/payment_status
+// currently says (including a manual patch that doesn't yet match Zoho).
+// This is the actually-safe version of "pull in anything missing without
+// resetting payment status" — unlike mode=reconcile (even with force),
+// which reprocesses every invoice in range and so can revert a local-only
+// fix back to whatever Zoho still says.
+async function backfillMissing(dateStart: string, dateEnd: string) {
+  const zohoIds = await fetchZohoInvoiceIds(dateStart, dateEnd);
+  const sbRows = await sbSelectMany('invoice_line_items',
+    `invoice_date=gte.${dateStart}&invoice_date=lte.${dateEnd}&select=zoho_invoice_id`
+  );
+  const existingIds = new Set(sbRows.map(r => r.zoho_invoice_id as string));
+  const missingIds = [...zohoIds].filter(id => !existingIds.has(id));
+
+  console.log(`[backfill-missing] ${zohoIds.size} Zoho invoice(s) in range, ${existingIds.size} already on file, ${missingIds.length} missing`);
+  for (const id of missingIds) {
+    try { await processInvoice({ invoice_id: id }); }
+    catch (e: any) { console.error(`[backfill-missing] Error on ${id}:`, e.message); }
+  }
+  console.log('[backfill-missing] Done.');
+  return { zohoCount: zohoIds.size, existingCount: existingIds.size, missingIds };
+}
+
 // Processes ONLY the exact Zoho invoice IDs given — no date-range scan, no
 // orphan-deletion sweep, nothing else touched. For the one-off "these two
 // specific old invoices need to be in invoice_line_items" case, where
@@ -805,6 +830,13 @@ Deno.serve(async (req) => {
       const ids = (new URL(req.url).searchParams.get('ids') ?? '').split(',').map(s => s.trim()).filter(Boolean);
       if (!ids.length) throw new Error('mode=backfill-ids needs ?ids=<zoho_invoice_id>[,<zoho_invoice_id>...]');
       await backfillByIds(ids);
+    } else if (mode === 'backfill-missing') {
+      const params = new URL(req.url).searchParams;
+      const since = params.get('since') ?? '';
+      const until = params.get('until') ?? todayIST();
+      if (!since) throw new Error('mode=backfill-missing needs ?since=YYYY-MM-DD[&until=YYYY-MM-DD]');
+      const result = await backfillMissing(since, until);
+      return new Response(JSON.stringify({ ok: true, mode, ...result }), { headers: { 'Content-Type': 'application/json' } });
     } else if (mode === 'reconcile') {
       const params = new URL(req.url).searchParams;
       const since = params.get('since') ?? undefined;
