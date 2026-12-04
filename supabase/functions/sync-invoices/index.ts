@@ -189,6 +189,19 @@ async function fetchModifiedInvoices(dateStart: string, dateEnd: string): Promis
   return invoices;
 }
 
+// Looks an invoice up by its human-readable number (INV-XXXXXX) directly
+// against Zoho's own list endpoint, which supports invoice_number as a
+// filter — no local `orders` row needed at all, so this works even for an
+// invoice created straight in Zoho with no matching app order (exactly
+// the case a date-based or orders-table lookup can't handle).
+async function fetchInvoiceIdByNumber(invoiceNumber: string): Promise<string | null> {
+  const token = await getZohoToken();
+  const url = withOrg(`${zohoBase()}/invoices?invoice_number=${encodeURIComponent(invoiceNumber)}`);
+  const res = await fetch(url, { headers: zohoHeaders(token) });
+  const data = await res.json();
+  return data.invoices?.[0]?.invoice_id ?? null;
+}
+
 async function fetchInvoiceDetail(invoiceId: string): Promise<any> {
   const token = await getZohoToken();
   const res = await fetch(withOrg(`${zohoBase()}/invoices/${invoiceId}`), { headers: zohoHeaders(token) });
@@ -732,6 +745,23 @@ async function backfillByIds(ids: string[]) {
   for (const id of ids) {
     try { await processInvoice({ invoice_id: id }); }
     catch (e: any) { console.error(`[backfill] Error on ${id}:`, e.message); }
+  }
+  console.log('[backfill] Done.');
+}
+
+// Same scoped, nothing-else-touched behavior as backfillByIds, just
+// resolving each human-readable invoice number to its Zoho ID first —
+// no orders row, no date range, needed from the caller at all.
+async function backfillByNumbers(numbers: string[]) {
+  console.log(`[backfill] Resolving ${numbers.length} invoice number(s): ${numbers.join(', ')}`);
+  for (const number of numbers) {
+    try {
+      const id = await fetchInvoiceIdByNumber(number);
+      if (!id) { console.error(`[backfill] ${number} not found in Zoho`); continue; }
+      await processInvoice({ invoice_id: id });
+    } catch (e: any) {
+      console.error(`[backfill] Error on ${number}:`, e.message);
+    }
   }
   console.log('[backfill] Done.');
 }
