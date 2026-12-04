@@ -677,7 +677,7 @@ async function syncInvoices() {
 // fast, and can just be repeated across the full backlog in slices.
 // The scheduled cron passes neither, so its regular day-to-day behavior
 // (always exactly D-7..D-1) is unchanged.
-async function reconcileOldInvoices(sinceOverride?: string, untilOverride?: string) {
+async function reconcileOldInvoices(sinceOverride?: string, untilOverride?: string, force = false) {
   const today     = todayIST();
   const since7    = sinceOverride || new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString().substring(0, 10);
   // yesterday (D-1), unless a narrower end date was given for a manual run
@@ -724,8 +724,14 @@ async function reconcileOldInvoices(sinceOverride?: string, untilOverride?: stri
     for (const r of rows) if (!map.has(r.zoho_invoice_id)) map.set(r.zoho_invoice_id, { balance: parseFloat(r.balance) || 0, status: r.payment_status });
     return map;
   });
-  const oldModified = oldSummaries.filter(s => !invoiceUnchanged(s, oldAlreadySynced.get(s.invoice_id) as SyncedState | undefined));
-  console.log(`[reconcile] ${oldSummaries.length} invoice(s) dated ${since7} to ${yesterday}, ${oldModified.length} actually changed`);
+  // force=true bypasses the unchanged-skip entirely — balance/status
+  // matching doesn't mean phone_number does too (that's resolved fresh via
+  // customer_phones on every processInvoice call, independent of whatever
+  // changed on the Zoho side), so a "the phone number needs refreshing on
+  // invoices already on file" request needs every invoice in range
+  // actually reprocessed, not just the ones that look changed.
+  const oldModified = force ? oldSummaries : oldSummaries.filter(s => !invoiceUnchanged(s, oldAlreadySynced.get(s.invoice_id) as SyncedState | undefined));
+  console.log(`[reconcile] ${oldSummaries.length} invoice(s) dated ${since7} to ${yesterday}, ${oldModified.length} ${force ? '(forced)' : 'actually changed'}`);
 
   for (const summary of oldModified) {
     try { await processInvoice(summary); }
@@ -800,9 +806,11 @@ Deno.serve(async (req) => {
       if (!ids.length) throw new Error('mode=backfill-ids needs ?ids=<zoho_invoice_id>[,<zoho_invoice_id>...]');
       await backfillByIds(ids);
     } else if (mode === 'reconcile') {
-      const since = new URL(req.url).searchParams.get('since') ?? undefined;
-      const until = new URL(req.url).searchParams.get('until') ?? undefined;
-      await reconcileOldInvoices(since, until);
+      const params = new URL(req.url).searchParams;
+      const since = params.get('since') ?? undefined;
+      const until = params.get('until') ?? undefined;
+      const force = params.get('force') === 'true';
+      await reconcileOldInvoices(since, until, force);
     } else if (mode === 'qr-sweep') {
       // Dynamic QR removed entirely (see dispatch-order) — nothing left to
       // sweep. Kept as a recognized, harmless no-op mode rather than an
