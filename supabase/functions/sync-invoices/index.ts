@@ -722,11 +722,29 @@ async function reconcileOldInvoices(sinceOverride?: string, untilOverride?: stri
   console.log('[reconcile] Done.');
 }
 
+// Processes ONLY the exact Zoho invoice IDs given — no date-range scan, no
+// orphan-deletion sweep, nothing else touched. For the one-off "these two
+// specific old invoices need to be in invoice_line_items" case, where
+// mode=reconcile's whole-window sweep (including its voided-invoice
+// cleanup) would be a much bigger blast radius than actually wanted.
+async function backfillByIds(ids: string[]) {
+  console.log(`[backfill] Processing ${ids.length} explicit invoice ID(s): ${ids.join(', ')}`);
+  for (const id of ids) {
+    try { await processInvoice({ invoice_id: id }); }
+    catch (e: any) { console.error(`[backfill] Error on ${id}:`, e.message); }
+  }
+  console.log('[backfill] Done.');
+}
+
 // ── Edge Function handler ─────────────────────────────────────
 Deno.serve(async (req) => {
   try {
     const mode = new URL(req.url).searchParams.get('mode') ?? 'sync';
-    if (mode === 'reconcile') {
+    if (mode === 'backfill-ids') {
+      const ids = (new URL(req.url).searchParams.get('ids') ?? '').split(',').map(s => s.trim()).filter(Boolean);
+      if (!ids.length) throw new Error('mode=backfill-ids needs ?ids=<zoho_invoice_id>[,<zoho_invoice_id>...]');
+      await backfillByIds(ids);
+    } else if (mode === 'reconcile') {
       const since = new URL(req.url).searchParams.get('since') ?? undefined;
       const until = new URL(req.url).searchParams.get('until') ?? undefined;
       await reconcileOldInvoices(since, until);
