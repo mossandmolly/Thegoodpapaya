@@ -593,44 +593,56 @@ Deno.serve(async (req) => {
       .update({ status: 'invoiced' })
       .in('id', items.map((i: any) => i.id));
 
-    // Best-effort: every invoiced order should always have a working
-    // Razorpay pay link on the customer-facing invoices page. No more QR
-    // refresh here — the Delivery panel shows one fixed static QR image for
-    // every order now, nothing per-order to keep in sync with the invoice
-    // total any more (see dispatch-order for why dynamic QR was dropped).
-    // The link still requires a phone on file (Razorpay needs a contact to
-    // send it to) — an order with no phone at all skips just that part.
+    // Payment link creation moved to dispatch-order (OFD time), not here —
+    // per Somya: an order can get re-invoiced several times before it ever
+    // goes OFD (weight/bag corrections during packing), and creating a
+    // fresh Razorpay link on every one of those sent the customer multiple
+    // confusing payment links for what's still the same order. Generating
+    // it only once, at OFD, means the customer gets exactly one link for
+    // the (by then) final amount.
+    //
+    // Exception: an order that's ALREADY ofd/delivered when its invoice
+    // gets regenerated (an item cancelled/returned/exchanged post-dispatch)
+    // — there's no second OFD event coming to trigger a fresh link off of,
+    // so this is the one place left that still needs to create one, same
+    // best-effort logic dispatch-order now also uses.
+    //
+    // A pickup order, or any other order that skips OFD entirely, needs
+    // its payment link generated manually — see the ops dashboard's
+    // existing "Generate Payment Link" bulk action (create-order-payment-link).
     let paymentLink: string | null = null;
-    try {
-      const keyId     = Deno.env.get('RAZORPAY_KEY_ID');
-      const keySecret = Deno.env.get('RAZORPAY_KEY_SECRET');
-      if (!keyId || !keySecret) {
-        console.warn(`[generate-invoice] ${sales_order_id}: RAZORPAY_KEY_ID/SECRET not set — skipping pay link`);
-      } else {
-        const auth = btoa(`${keyId}:${keySecret}`);
-        if (order.phone) {
-          if (order.razorpay_link_id) {
-            await razorpayCancelLink(order.razorpay_link_id, auth);
-          }
-          const link = await razorpayCreateLink(
-            Math.round(invoice_total * 100), order.customer_name, order.phone, sales_order_id, auth,
-          );
-          await supabase.from('orders').update({
-            razorpay_link_id: link.id,
-            razorpay_url:     link.short_url,
-          }).eq('sales_order_id', sales_order_id);
-          paymentLink = link.short_url;
-          console.log(`[generate-invoice] ${sales_order_id}: Razorpay link created: ${link.short_url}`);
+    if (order.delivery_status === 'ofd' || order.delivery_status === 'delivered') {
+      try {
+        const keyId     = Deno.env.get('RAZORPAY_KEY_ID');
+        const keySecret = Deno.env.get('RAZORPAY_KEY_SECRET');
+        if (!keyId || !keySecret) {
+          console.warn(`[generate-invoice] ${sales_order_id}: RAZORPAY_KEY_ID/SECRET not set — skipping pay link`);
         } else {
-          console.warn(`[generate-invoice] ${sales_order_id}: no phone on file — skipping pay link`);
+          const auth = btoa(`${keyId}:${keySecret}`);
+          if (order.phone) {
+            if (order.razorpay_link_id) {
+              await razorpayCancelLink(order.razorpay_link_id, auth);
+            }
+            const link = await razorpayCreateLink(
+              Math.round(invoice_total * 100), order.customer_name, order.phone, sales_order_id, auth,
+            );
+            await supabase.from('orders').update({
+              razorpay_link_id: link.id,
+              razorpay_url:     link.short_url,
+            }).eq('sales_order_id', sales_order_id);
+            paymentLink = link.short_url;
+            console.log(`[generate-invoice] ${sales_order_id}: Razorpay link (re)created post-OFD invoice regeneration: ${link.short_url}`);
+          } else {
+            console.warn(`[generate-invoice] ${sales_order_id}: no phone on file — skipping pay link`);
+          }
         }
+      } catch (e: any) {
+        // Logged (not load-bearing — the Zoho invoice above already
+        // succeeded regardless) so a real Razorpay failure is distinguishable
+        // from the "no phone on file" case above, instead of both looking
+        // identical from the outside.
+        console.error(`[generate-invoice] ${sales_order_id}: Razorpay pay link creation failed: ${e.message}`);
       }
-    } catch (e: any) {
-      // Logged (not load-bearing — the Zoho invoice above already
-      // succeeded regardless) so a real Razorpay failure is distinguishable
-      // from the "no phone on file" case above, instead of both looking
-      // identical from the outside.
-      console.error(`[generate-invoice] ${sales_order_id}: Razorpay pay link creation failed: ${e.message}`);
     }
 
     // ── Write invoice_line_items directly, right now ─────────────────────
