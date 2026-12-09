@@ -261,7 +261,12 @@ function prefillFromLastOrder() {
     if (last) {
       if (last.society) document.getElementById('society').value = last.society;
       if (last.door) document.getElementById('door').value = last.door;
-      if (last.notes) document.getElementById('notes').value = last.notes;
+      // Delivery notes are deliberately NOT carried forward — a note from
+      // a past order ("ring the bell twice", a packing instruction) may no
+      // longer apply and was showing up pre-filled on a brand new order
+      // regardless. Still saved below (saveLastOrder) so a draft typed
+      // moments ago within the SAME checkout session survives navigating
+      // away and back, just never resurrected across a genuinely new order.
       // Only reuse a saved delivery date if it's still a valid choice —
       // a draft from a few days ago shouldn't silently pick a date in
       // the past once initDeliveryDate() sets today's min/max below.
