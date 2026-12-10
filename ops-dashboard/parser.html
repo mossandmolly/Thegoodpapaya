@@ -4780,13 +4780,15 @@ function deliveryWindowLabelWithDefault(order){
 // until dispatch-order/mark-delivered move it along.
 // deliveredAt (orders.delivered_at, set by mark-delivered) is only ever
 // meaningful once the order has actually reached 'delivered' or
-// 'partially_delivered' — shown as a tooltip on the badge itself rather
-// than a separate element, same spot a rider or ops staff is already
-// looking when checking delivery status.
+// 'partially_delivered' — shown inline on the badge itself (time only;
+// full date+time still on hover) rather than a separate element, same
+// spot a rider or ops staff is already looking when checking delivery
+// status.
 function deliveryStatusBadgeHtml(deliveryStatus,deliveredAt){
   const deliveredTitle=deliveredAt?' title="Delivered '+escH(new Date(deliveredAt).toLocaleString())+'"':'';
-  if(deliveryStatus==='partially_delivered')return ' <span class="order-status-badge" style="background:#a0522d"'+deliveredTitle+'>PARTIALLY DELIVERED</span>';
-  if(deliveryStatus==='delivered')return ' <span class="order-status-badge" style="background:#2d6b2d"'+deliveredTitle+'>DELIVERED</span>';
+  const deliveredTimeText=deliveredAt?' · '+escH(new Date(deliveredAt).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})):'';
+  if(deliveryStatus==='partially_delivered')return ' <span class="order-status-badge" style="background:#a0522d"'+deliveredTitle+'>PARTIALLY DELIVERED'+deliveredTimeText+'</span>';
+  if(deliveryStatus==='delivered')return ' <span class="order-status-badge" style="background:#2d6b2d"'+deliveredTitle+'>DELIVERED'+deliveredTimeText+'</span>';
   if(deliveryStatus==='ofd')return ' <span class="order-status-badge" style="background:#2f6690">OUT FOR DELIVERY</span>';
   return ' <span class="order-status-badge" style="background:#8a7a6a">NOT DISPATCHED</span>';
 }
