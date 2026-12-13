@@ -11634,7 +11634,9 @@ async function loadStockView(){
     sb.from('stock_tracked_fruits').select('item_name'),
     sb.from('stock_opening').select('item_name,opening_qty').eq('date',viewDate),
     sb.from('stock_closing').select('item_name,closing_qty').eq('date',viewDate),
-    sb.from('stock_purchases').select('id,item_name,qty,source,created_at').eq('date',viewDate).order('created_at'),
+    // Buyer app rows (buyer_line_id set) hold what the buyer paid for, not stock
+    // that arrived, so the Stock tab leaves them out.
+    sb.from('stock_purchases').select('id,item_name,qty,source,created_at').eq('date',viewDate).is('buyer_line_id',null).order('created_at'),
     fetchAllOrderItems(q=>q.like('sales_order_id',viewDate+'-%')),
     sb.from('stock_opening_history').select('item_name,old_qty,new_qty,changed_by,changed_at').eq('date',viewDate).order('changed_at',{ascending:false}),
     // packersCache (packer dropdown/pills, auto-assign) — Config normally
@@ -12211,7 +12213,7 @@ function fetchStockBuyHistory(forDate){
   }
   return Promise.all([
     sb.from('stock_opening').select('item_name,date,opening_qty').gte('date',startDate).lt('date',forDate),
-    sb.from('stock_purchases').select('item_name,date,qty').gte('date',startDate).lt('date',forDate),
+    sb.from('stock_purchases').select('item_name,date,qty').gte('date',startDate).lt('date',forDate).is('buyer_line_id',null),
     sb.from('stock_closing').select('item_name,date,closing_qty').gte('date',startDate).lt('date',forDate),
     Promise.all(dayItemFetches).then(results=>{
       const bad=results.find(r=>r.error);
@@ -12390,7 +12392,7 @@ async function loadPurchasesView(){
   tbody.innerHTML='<tr><td colspan="'+purchasesColumnCount()+'" class="to-empty">Loading…</td></tr>';
   const[purchasesRes,snapshotRes]=await Promise.all([
     sb.from('stock_purchases')
-      .select('id,item_name,qty,source,created_at,cost')
+      .select('id,item_name,qty,source,created_at,cost,bought_qty,buyer_line_id')
       .eq('date',viewDate)
       .order('item_name'),
     isVegPerfAllowed
@@ -12542,12 +12544,16 @@ function renderPurchasesTable(){
   document.getElementById('purchases-rc').textContent=rows.length?('('+rows.length+')'):'';
   tbody.innerHTML=rows.length?rows.map(r=>{
     const salesRate=purchasesCatalogSnapshot[r.item_name];
+    // Rows from the buyer app carry the buyer's quantity in bought_qty;
+    // qty there is 0 because nothing is logged as arrived on that row.
+    const fromApp=r.buyer_line_id!=null;
+    const shownQty=fromApp?Number(r.bought_qty):Number(r.qty);
     return '<tr><td title="'+escH(r.item_name)+'">'+escH(r.item_name)+'</td>'+
     (isVegPerfAllowed
-      ?'<td>'+((r.cost!=null&&+r.qty>0)?'₹'+(Number(r.cost)/Number(r.qty)).toFixed(2):'—')+'</td>'+
+      ?'<td>'+((r.cost!=null&&shownQty>0)?'₹'+(Number(r.cost)/shownQty).toFixed(2):'—')+'</td>'+
        '<td>'+(salesRate!=null?'₹'+Number(salesRate).toFixed(2):'—')+'</td>'
       :'')+
-    '<td>'+r.qty+'</td>'+
+    '<td>'+(fromApp?escH(String(r.bought_qty))+' <small title="Entered in the buyer app">app</small>':r.qty)+'</td>'+
     '<td><span class="purchase-source-group">'+PURCHASE_SOURCES.map(s=>
       '<label><input type="radio" name="src-'+escH(r.id)+'" value="'+s+'" '+(r.source===s?'checked':'')+' onchange="setPurchaseSource('+escH(JSON.stringify(r.id))+','+escH(JSON.stringify(s))+')">'+s+'</label>'
     ).join('')+'</span></td>'+
@@ -12762,7 +12768,7 @@ function computeBuyerCompareDiff(buyerPurchases,buyerExpenses){
   purchasesRows.forEach(r=>{
     const key=r.item_name.trim().toLowerCase();
     const g=sysByItem[key]=sysByItem[key]||{label:r.item_name,qty:0,cost:0,ids:[]};
-    g.qty+=Number(r.qty)||0;g.cost+=Number(r.cost)||0;g.ids.push(r.id);
+    g.qty+=Number(r.buyer_line_id!=null?r.bought_qty:r.qty)||0;g.cost+=Number(r.cost)||0;g.ids.push(r.id);
   });
   const buyerByItem={};
   buyerPurchases.forEach(p=>{
