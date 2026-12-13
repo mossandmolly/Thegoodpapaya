@@ -4021,6 +4021,25 @@ async function fetchAllOrderItems(applyFilters){
   return{data:rows,error:null};
 }
 
+// Same paging as fetchAllOrderItems, but for callers that only need a few
+// columns (Stock's buy list reads 6 days of order_items — ~5,000 rows — and
+// only ever looks at these five). Pulling all 17 columns made that fetch
+// ~2.4 MB; this one is ~0.5 MB.
+async function fetchOrderItemsColumns(columns,applyFilters){
+  const rows=[];
+  let from=0;
+  while(true){
+    let q=sb.from('order_items').select(columns);
+    q=applyFilters(q).order('sales_order_id').order('id').range(from,from+ORDER_ITEMS_PAGE_SIZE-1);
+    const{data,error}=await q;
+    if(error)return{data:null,error};
+    rows.push(...(data||[]));
+    if(!data||data.length<ORDER_ITEMS_PAGE_SIZE)break;
+    from+=ORDER_ITEMS_PAGE_SIZE;
+  }
+  return{data:rows,error:null};
+}
+
 // Same paginated-range pattern as fetchAllOrderItems above — a plain
 // .select().like() with no .range() is capped at Supabase's default row
 // limit and would silently truncate on a day with enough distinct orders.
@@ -11616,7 +11635,11 @@ async function loadStockView(){
   stockPendingFruitPicks=new Set();
   renderStockFruitPills();
 
-  const[catalog,trackedRes,openingRes,closingRes,purchaseRes,itemsRes,historyRes]=await Promise.all([
+  // The buy list's 6-day history doesn't depend on anything below, so start
+  // it now alongside the main batch instead of after the table renders.
+  stockBuyHistoryPromise=fetchStockBuyHistory(viewDate);
+
+  const[catalog,trackedRes,openingRes,closingRes,purchaseRes,itemsRes,historyRes,priorClosingRes]=await Promise.all([
     ensureCatalogItems().catch(e=>{console.error(e);return[];}),
     sb.from('stock_tracked_fruits').select('item_name'),
     sb.from('stock_opening').select('item_name,opening_qty').eq('date',viewDate),
@@ -11628,6 +11651,9 @@ async function loadStockView(){
     // loads this, but Stock can be opened first in a session without ever
     // visiting Config, so it can't assume this is already populated.
     loadPackersConfig().catch(e=>console.error(e)),
+    // Most recent prior closing per fruit, for autoPopulateStockOpening —
+    // fetched here in parallel rather than as a second round trip after.
+    sb.from('stock_closing').select('item_name,closing_qty,date').lt('date',viewDate).order('date',{ascending:false}).limit(2000),
   ]);
   const firstErr=trackedRes.error||openingRes.error||closingRes.error||purchaseRes.error||itemsRes.error||historyRes.error;
   if(firstErr){tbody.innerHTML='<tr><td colspan="'+STOCK_COLSPAN+'" class="to-empty">'+escH(firstErr.message)+'</td></tr>';return;}
@@ -11670,7 +11696,7 @@ async function loadStockView(){
     (stockOpeningHistoryMap[r.item_name]=stockOpeningHistoryMap[r.item_name]||[]).push(r);
   });
 
-  await autoPopulateStockOpening();
+  await autoPopulateStockOpening(priorClosingRes);
   renderStockTable();
   loadBuyList();
 }
@@ -11682,15 +11708,11 @@ async function loadStockView(){
 // history like any other opening-stock change, attributed to "Auto"
 // rather than a person, so the trail still shows where the starting
 // number came from.
-async function autoPopulateStockOpening(){
+async function autoPopulateStockOpening(priorClosingRes){
   const missing=stockCatalog.filter(c=>stockOpeningMap[c.item_name]===undefined);
   if(!missing.length)return;
 
-  const{data,error}=await sb.from('stock_closing')
-    .select('item_name,closing_qty,date')
-    .lt('date',viewDate)
-    .order('date',{ascending:false})
-    .limit(2000);
+  const{data,error}=priorClosingRes||{};
   if(error||!data||!data.length)return;
 
   const lastClosingByItem={};
@@ -11698,21 +11720,23 @@ async function autoPopulateStockOpening(){
     if(lastClosingByItem[r.item_name]===undefined)lastClosingByItem[r.item_name]=r;
   });
 
-  // Each fruit's own upsert-then-insert must stay sequential (the history
-  // row needs the upsert to have succeeded first), but different fruits
-  // are independent — parallelize across those so a fresh morning with a
-  // dozen+ fruits to seed doesn't serialize one at a time.
+  // Same rows as before (one opening + one "Auto" history row per fruit),
+  // but written as one bulk upsert and one bulk insert instead of two
+  // requests per fruit — a fresh day used to fire 250+ requests here.
+  // History is only written once the openings have saved.
   const toSeed=missing.filter(c=>lastClosingByItem[c.item_name]);
-  await Promise.all(toSeed.map(async c=>{
+  if(!toSeed.length)return;
+  const openingRows=toSeed.map(c=>({item_name:c.item_name,date:viewDate,opening_qty:lastClosingByItem[c.item_name].closing_qty}));
+  const{error:upErr}=await sb.from('stock_opening').upsert(openingRows,{onConflict:'item_name,date'});
+  if(upErr){console.error(upErr);return;}
+  const historyRows=toSeed.map(c=>{
     const prior=lastClosingByItem[c.item_name];
-    const{error:upErr}=await sb.from('stock_opening')
-      .upsert({item_name:c.item_name,date:viewDate,opening_qty:prior.closing_qty},{onConflict:'item_name,date'});
-    if(upErr)return;
     stockOpeningMap[c.item_name]=prior.closing_qty;
-    const historyRow={item_name:c.item_name,date:viewDate,old_qty:null,new_qty:prior.closing_qty,changed_by:'Auto (from '+prior.date+"'s closing)"};
-    const{error:histErr}=await sb.from('stock_opening_history').insert(historyRow);
-    if(!histErr)(stockOpeningHistoryMap[c.item_name]=stockOpeningHistoryMap[c.item_name]||[]).unshift(historyRow);
-  }));
+    return{item_name:c.item_name,date:viewDate,old_qty:null,new_qty:prior.closing_qty,changed_by:'Auto (from '+prior.date+"'s closing)"};
+  });
+  const{error:histErr}=await sb.from('stock_opening_history').insert(historyRows);
+  if(histErr){console.error(histErr);return;}
+  historyRows.forEach(h=>{(stockOpeningHistoryMap[h.item_name]=stockOpeningHistoryMap[h.item_name]||[]).unshift(h);});
 }
 
 function stockStatusFor(itemName){
@@ -12178,20 +12202,48 @@ const STOCK_BUY_HISTORY_DAYS=6;
 // attention — not just one bad day's noise.
 const STOCK_WASTAGE_ALERT_PCT=15;
 
+// The previous 6 days' numbers, fetched once per Stock view load (started
+// in parallel with the main fetch in loadStockView) and reused by every
+// closing-stock save after that, instead of re-downloading all 6 days on
+// each save. Those days are history, so they don't change while you type
+// tonight's counts; reloading the tab or changing date fetches them fresh.
+var stockBuyHistoryPromise=null;
+var stockBuyHistoryDate=null;
+function fetchStockBuyHistory(forDate){
+  stockBuyHistoryDate=forDate;
+  const startDate=addDays(forDate,-STOCK_BUY_HISTORY_DAYS);
+  // Each day's order_items paged on its own, all days in parallel, rather
+  // than ~5 sequential 1,000-row pages for the whole range.
+  const dayItemFetches=[];
+  for(let i=STOCK_BUY_HISTORY_DAYS;i>=1;i--){
+    const d=addDays(forDate,-i);
+    dayItemFetches.push(fetchOrderItemsColumns('id,sales_order_id,item_name,requested_quantity,final_quantity,status',q=>q.like('sales_order_id',d+'-%')));
+  }
+  return Promise.all([
+    sb.from('stock_opening').select('item_name,date,opening_qty').gte('date',startDate).lt('date',forDate),
+    sb.from('stock_purchases').select('item_name,date,qty').gte('date',startDate).lt('date',forDate),
+    sb.from('stock_closing').select('item_name,date,closing_qty').gte('date',startDate).lt('date',forDate),
+    Promise.all(dayItemFetches).then(results=>{
+      const bad=results.find(r=>r.error);
+      return bad?{data:null,error:bad.error}:{data:results.flatMap(r=>r.data),error:null};
+    }),
+  ]);
+}
+
 async function loadBuyList(){
   const el=document.getElementById('stock-buy-list');
   if(!el)return;
   const trackedItems=[...stockTrackedFruits].filter(name=>stockClosingMap[name]!=null);
   if(!trackedItems.length){el.innerHTML='';return;}
 
-  const startDate=addDays(viewDate,-STOCK_BUY_HISTORY_DAYS);
-  const[openingRes,purchaseRes,closingRes,itemsRes]=await Promise.all([
-    sb.from('stock_opening').select('item_name,date,opening_qty').gte('date',startDate).lt('date',viewDate),
-    sb.from('stock_purchases').select('item_name,date,qty').gte('date',startDate).lt('date',viewDate),
-    sb.from('stock_closing').select('item_name,date,closing_qty').gte('date',startDate).lt('date',viewDate),
-    fetchAllOrderItems(q=>q.gte('sales_order_id',startDate).lt('sales_order_id',viewDate)),
-  ]);
-  if(openingRes.error||purchaseRes.error||closingRes.error||itemsRes.error){el.innerHTML='';return;}
+  if(!stockBuyHistoryPromise||stockBuyHistoryDate!==viewDate)stockBuyHistoryPromise=fetchStockBuyHistory(viewDate);
+  const forDate=viewDate;
+  const[openingRes,purchaseRes,closingRes,itemsRes]=await stockBuyHistoryPromise;
+  if(forDate!==viewDate)return; // date changed while this was loading
+  if(openingRes.error||purchaseRes.error||closingRes.error||itemsRes.error){
+    stockBuyHistoryPromise=null; // don't keep a failed fetch; next save retries
+    el.innerHTML='';return;
+  }
 
   const openingByDay={},purchByDay={},closingByDay={},soldByDay={};
   (openingRes.data||[]).forEach(r=>{(openingByDay[r.date]=openingByDay[r.date]||{})[r.item_name]=r.opening_qty;});
