@@ -32,6 +32,7 @@
 //      RAZORPAY_KEY_SECRET, ZOHO_CLIENT_ID, ZOHO_CLIENT_SECRET,
 //      ZOHO_REFRESH_TOKEN, ZOHO_ORGANIZATION_ID (ZOHO_BASE_URL optional)
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import * as NewOrders from './orders.ts';
 
 function env(k: string) { const v = Deno.env.get(k); if (!v) throw new Error(`Missing env: ${k}`); return v; }
 const CORS = {
@@ -402,7 +403,7 @@ function breakdownText(invs: ZInv[], lines: Map<string, BLine[]>) {
   if (!invs.length || invs.some((i) => !lines.get(i.id))) return '';
   const blocks = invs.map((i) => {
     const out = [`*${i.number} · ${dayMon(i.date)}*`];
-    for (const l of lines.get(i.id)!) out.push(`• ${l.name}${l.qty ? ' · ' + l.qty : ''} · ${l.amt < 0 ? '−' + rp(-l.amt) : rp(l.amt)}`);
+    for (const [n, l] of lines.get(i.id)!.entries()) out.push(`${n + 1}. ${l.name}${l.qty ? ' · ' + l.qty : ''} · ${l.amt < 0 ? '−' + rp(-l.amt) : rp(l.amt)}`);
     if (i.balance < i.total - 0.01) out.push(`Invoice total: ${rp(i.total)}, already paid: ${rp(i.total - i.balance)}`, `*Due: ${rp(i.balance)}*`);
     else out.push(`*Invoice total: ${rp(i.total)}*`);
     return out.join('\n');
@@ -744,6 +745,16 @@ Deno.serve(async (req) => {
       const { data: st } = await s.from('recon_settings').select('last_payment_ts').eq('id', 1).single();
       return json({ live: ctx.live, from, to, rows, checked_up_to: st?.last_payment_ts ? new Date(+st.last_payment_ts * 1000).toISOString() : null, recon: recon_run });
     }
+
+    // New orders tab (no Zoho). Push and skip run only on Rohit's press in the panel.
+    if (action === 'orders_pending') {
+      if (body.refresh) await NewOrders.markRefreshed(s, by);
+      return json(await NewOrders.pending(s));
+    }
+    if (action === 'orders_parse') return json(await NewOrders.parseDM(s, body.text, body.name));
+    if (action === 'orders_customers') return json({ names: await NewOrders.customers(s, body.q) });
+    if (action === 'orders_push') return json(await NewOrders.pushOrder(s, body, by));
+    if (action === 'orders_skip') return json(await NewOrders.skipRows(s, body, by));
 
     // Everything below reads Zoho.
     const { data: run } = await s.from('recon_runs').insert({ trigger: `${action}:${role}`, live: ctx.live }).select('id').single();
