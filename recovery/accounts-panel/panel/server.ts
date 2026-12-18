@@ -196,7 +196,7 @@ const PAGE = String.raw`<!DOCTYPE html>
       <span class="muted" id="nstamp">Not refreshed yet</span>
     </div>
     <div class="bar" style="margin-top:8px">
-      <label class="muted">Delivery date <input type="date" id="ndate"></label>
+      <label class="muted">Delivery date for all <input type="date" id="ndate"></label>
       <button id="npushall" disabled>Push all ready</button>
     </div>
     <div class="muted" id="nsum" style="margin-top:6px"></div>
@@ -793,6 +793,7 @@ function badQty(l) { var q = Number(l.qty); return l.qty == null || l.qty === ""
 function hardIssues(c) {
   var out = [];
   if (!/\d/.test(c.name || "")) out.push("needs a name with flat number");
+  if (isSunday(cardDate(c))) out.push("no deliveries on Sunday");
   var inc = c.lines.filter(function (l) { return l.include; });
   if (!inc.length) out.push("no lines ticked");
   inc.forEach(function (l) {
@@ -844,6 +845,21 @@ function noSummary() {
     var w = $("why_" + i); if (w) w.textContent = iss.length ? "Check: " + iss.join(" · ") : "";
   });
 }
+function cardDate(c) { return c.date || $("ndate").value; }
+function dayName(d) { return d ? new Date(d + "T00:00:00Z").toLocaleDateString("en-IN", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" }) : ""; }
+function isSunday(d) { return d && new Date(d + "T00:00:00Z").getUTCDay() === 0; }
+// Open order for this name on the picked day (from the last 3 days of orders); the push adds to it if it isn't invoiced yet.
+function openOn(c, d) {
+  var k = String(c.name || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (!k || !d) return null;
+  if (c.same_day && c.same_day.indexOf(d + "-") === 0) return c.same_day;
+  return (c.recent || []).filter(function (id) { var t = String(id).toLowerCase(); var r = t.slice(11); return t.indexOf(d + "-") === 0 && (r === k || (r.indexOf(k + "-") === 0 && /^\d+$/.test(r.slice(k.length + 1)))); })[0] || null;
+}
+function dayNote(c) {
+  var d = cardDate(c), o = openOn(c, d);
+  if (isSunday(d)) return "No deliveries on Sunday: pick another day";
+  return (o ? "Order already open for " + dayName(d) + ": " + o + " (lines get added to it if it isn't invoiced yet)" : "Makes a new order for " + dayName(d));
+}
 function narrow() { return window.matchMedia("(max-width:760px)").matches; }
 function pickBtns(names) { return names.map(function (n) { return '<button class="mini" data-a="pick" data-n="' + esc(n) + '">' + esc(n) + '</button>'; }).join(""); }
 function cardHtml(c, i) {
@@ -856,7 +872,7 @@ function cardHtml(c, i) {
   h += '<div class="muted">' + src + (c.at ? " · " + esc(istTime(c.at)) : "") + '</div></div><span class="flag" id="st_' + i + '"></span></div>';
   if (c.source === "group" && !c.flat) h += '<div class="muted">No flat number in the message.' + (hist.length ? " " + esc(c.sender || "This sender") + " ordered before as: " + pickBtns(hist) : " Ask the customer, or type the name above.") + '</div>';
   else if (sug.length > 1) h += '<div class="muted">Saved names: ' + pickBtns(sug) + '</div>';
-  h += '<div class="muted">' + (c.same_day ? "Open order for this name today: " + esc(c.same_day) + " (lines get added to it)" : "Makes a new order") + (c.recent && c.recent.length ? " · Orders in the last 3 days: " + c.recent.map(esc).join(", ") : "") + '</div>';
+  h += '<div class="muted"><span id="dn_' + i + '">' + esc(dayNote(c)) + '</span>' + (c.recent && c.recent.length ? " · Orders in the last 3 days: " + c.recent.map(esc).join(", ") : "") + '</div>';
   h += '<div class="ocgrid"><details class="rawd"' + (narrow() ? "" : " open") + '><summary>Customer\'s message</summary><div class="raw">' + (c.raw || []).map(esc).join("<hr>") + '</div></details><div><table class="ol">';
   h += '<tr><th></th><th>Item</th><th>Qty</th><th>Description</th></tr>';
   c.lines.forEach(function (l, j) {
@@ -877,7 +893,7 @@ function cardHtml(c, i) {
     }
   });
   h += '</table><button class="mini" data-a="addline">Add a line</button></div></div>';
-  h += '<div class="bar" style="margin-top:8px"><label class="muted">Deliver by <input type="time" data-f="by" value="' + esc((c.deliver_by || "").slice(0, 5)) + '"></label><label class="muted">Not before <input type="time" data-f="after" value="' + esc((c.deliver_after || "").slice(0, 5)) + '"></label></div>';
+  h += '<div class="bar" style="margin-top:8px"><label class="muted">Delivery date <input type="date" data-f="date" min="' + esc(todayIST()) + '" value="' + esc(cardDate(c)) + '"></label><label class="muted">Deliver by <input type="time" data-f="by" value="' + esc((c.deliver_by || "").slice(0, 5)) + '"></label><label class="muted">Not before <input type="time" data-f="after" value="' + esc((c.deliver_after || "").slice(0, 5)) + '"></label></div>';
   h += '<div class="muted" id="why_' + i + '" style="margin-top:6px"></div>';
   h += '<div class="acts" style="margin-top:8px"><button class="p" data-a="push">Push order</button>' + (c.source === "dm" ? '<button data-a="drop">Remove</button>' : '<button data-a="skip">Not an order</button>') + '</div></div>';
   return h;
@@ -892,7 +908,8 @@ function noEdit(e) {
   var ce = t.closest("[data-c]"); if (!ce) return;
   var i = ce.getAttribute("data-c"), c = NO.d.cards[+i]; if (!c) return;
   c.touched = true;
-  if (f === "name") { c.name = t.value; if (e.type === "input") nameLookup(t, i); }
+  if (f === "name") { c.name = t.value; var dn0 = $("dn_" + i); if (dn0) dn0.textContent = dayNote(c); if (e.type === "input") nameLookup(t, i); }
+  else if (f === "date") { c.date = t.value || null; var dn = $("dn_" + i); if (dn) dn.textContent = dayNote(c); }
   else if (f === "by") c.deliver_by = t.value || null;
   else if (f === "after") c.deliver_after = t.value || null;
   else {
@@ -933,9 +950,10 @@ function pushCard(i, b) {
   var c = NO.d.cards[i], hard = hardIssues(c);
   if (hard.length) { alert("Fix this first: " + hard.join(", ")); return; }
   var soft = cardIssues(c).filter(function (x) { return hard.indexOf(x) < 0; });
-  var date = $("ndate").value;
+  var date = cardDate(c);
   if (!date) { alert("Pick a delivery date first."); return; }
-  if (!confirm("Push this order for " + c.name + ", delivery " + date + "?\n\n" + lineList(c) + (soft.length ? "\n\nNot checked yet: " + soft.join(", ") : "") + (c.source === "group" ? "\n\nIts WhatsApp rows will be cleared from this list." : ""))) return;
+  if (isSunday(date)) { alert("No deliveries on Sunday. Pick another day."); return; }
+  if (!confirm("Push this order for " + c.name + ", delivery " + dayName(date) + "?\n\n" + lineList(c) + (soft.length ? "\n\nNot checked yet: " + soft.join(", ") : "") + (c.source === "group" ? "\n\nIts WhatsApp rows will be cleared from this list." : ""))) return;
   b.disabled = true; b.textContent = "Pushing…";
   api({ action: "orders_push", date: date, card: cardPayload(c) }).then(function (j) {
     logPush(c, j);
@@ -946,16 +964,15 @@ function pushCard(i, b) {
 }
 function pushAll() {
   if (!NO.d) return;
-  var date = $("ndate").value;
-  if (!date) { alert("Pick a delivery date first."); return; }
   var list = NO.d.cards.filter(function (c) { return !cardIssues(c).length; });
   if (!list.length) return;
-  if (!confirm("Push " + list.length + " ready order" + (list.length > 1 ? "s" : "") + " for delivery " + date + "?\n\n" + list.map(function (c) { return c.name + ": " + c.lines.filter(function (l) { return l.include; }).length + " line(s)"; }).join("\n"))) return;
+  if (list.some(function (c) { return !cardDate(c); })) { alert("Pick a delivery date first."); return; }
+  if (!confirm("Push " + list.length + " ready order" + (list.length > 1 ? "s" : "") + "?\n\n" + list.map(function (c) { return c.name + " · " + dayName(cardDate(c)) + ": " + c.lines.filter(function (l) { return l.include; }).length + " line(s)"; }).join("\n"))) return;
   var b = $("npushall"); b.disabled = true; b.textContent = "Pushing…";
   var done = [], fails = [];
   list.reduce(function (p, c) {
     return p.then(function () {
-      return api({ action: "orders_push", date: date, card: cardPayload(c) }).then(function (j) {
+      return api({ action: "orders_push", date: cardDate(c), card: cardPayload(c) }).then(function (j) {
         done.push(j); logPush(c, j); NO.d.cards.splice(NO.d.cards.indexOf(c), 1);
       }).catch(function (e) { fails.push(c.name + ": " + e.message); });
     });
@@ -997,7 +1014,8 @@ $("newList").addEventListener("click", function (e) {
 });
 $("nrefresh").onclick = loadNew;
 $("npushall").onclick = pushAll;
-$("ndate").onchange = function () { NO.dateSet = true; };
+$("ndate").onchange = function () { NO.dateSet = true; if (NO.d) renderNew(); };
+$("ndate").min = todayIST();
 $("dmName").oninput = function () { nameLookup(this, "dm"); };
 $("dmRead").onclick = function () {
   var t = $("dmText").value.trim(), b = this;
@@ -1081,7 +1099,7 @@ const STUB = String.raw`<script>
         { item: "Pomegranate large", qty: 1, desc: "", text: "1 kg pomegranate", flags: [], include: true, ok: true, from: "listener", options: ["Pomegranate medium", "Pomegranate small"] },
         { item: "Coriander", qty: 0.5, desc: "2 bunch", text: "2 bunch coriander", flags: [], include: true, ok: true, from: "listener" },
         { item: "Yelakki banana", qty: 6, desc: "6 pcs", text: "6 bananas", flags: ["check pieces"], include: true, ok: false, from: "listener" }] },
-    { source: "group", group: "Example Villas", sender: "+91 9xxxx", at: now, name: "Example Villa 127", flat: "127", suggestions: [], sender_history: [], same_day: "2026-12-18ExampleVilla127", recent: ["17 Dec"],
+    { source: "group", group: "Example Villas", sender: "+91 9xxxx", at: now, name: "Example Villa 127", flat: "127", suggestions: [], sender_history: [], same_day: T + "-examplevilla127", recent: [ago(1) + "-examplevilla127", T + "-examplevilla127", ago(-1) + "-examplevilla127"],
       raw: ["Add 500g green peas please"], row_ids: [2],
       lines: [{ item: "Green peas", qty: 0.5, desc: "", text: "500g green peas", flags: [], include: true, ok: true, from: "listener" }] }
   ];
