@@ -57,6 +57,9 @@ const PAGE = String.raw`<!DOCTYPE html>
   .inv { font-size:13px; color:#444; margin:4px 0; }
   .iv { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:3px 0; border-bottom:1px dashed #eee; }
   .iv button { font-size:12px; padding:3px 8px; }
+  .ofd-no { display:block; margin:4px 0 6px; padding:6px 8px; border-radius:6px; background:#fde7e5; color:#b3140a; border:2px solid #d93025; font-weight:800; font-size:15px; letter-spacing:.3px; }
+  .ofd-no small { display:block; font-weight:600; font-size:12px; letter-spacing:0; color:#8a1c14; }
+  .ofd-ok { display:inline-block; margin-left:6px; padding:1px 6px; border-radius:6px; background:#e3f4e8; color:#145c2b; font-weight:700; font-size:12px; }
   .mp { background:#f6f8f4; border:1px solid #dfe6d8; border-radius:6px; padding:8px; margin:4px 0 8px; font-size:13px; }
   .mp select, .mp input { font-size:13px; padding:4px; margin:4px 4px 4px 0; }
   .mp input { width:60%; }
@@ -253,6 +256,9 @@ function state(r) {
 }
 // Yellow: a new invoice whose first link hasn't been marked sent (stays across days).
 function newUnsent(r) { return r.invoices.some(function (i) { return i.is_new && !i.sent; }); }
+// Today's invoice, or a new one whose first link isn't sent yet: its message says "on its way" only when OFD is done.
+function firstSend(i) { return i.date === todayIST() || (i.is_new && !i.sent); }
+function needsOfdCheck(r) { return r.invoices.some(function (i) { return firstSend(i) && i.ofd !== true; }); }
 // Blue: a reminder was marked sent today (IST); gone the next day.
 function sentToday(r) { return !!(r.last_sent && istDay(r.last_sent.at) === todayIST()); }
 function tint(r) { return state(r) !== "open" ? "" : newUnsent(r) ? "y" : sentToday(r) ? "b" : ""; }
@@ -319,6 +325,7 @@ function render() {
     var s = state(r), age = daysAgo(r.oldest), k = esc(r.key), marks = "", c = tint(r);
     if (c === "y") marks += '<span class="dot f-y">new: send link</span>';
     if (c === "b") marks += '<span class="dot f-b">reminder sent</span>';
+    if (s === "open" && needsOfdCheck(r)) marks += '<span class="dot f-r"><b>check OFD</b></span>';
     if (r.maybe_paid.length) marks += '<span class="dot f-a">may have paid</span>';
     if (s === "hold") marks += '<span class="dot f-a">held</span>';
     if (s === "skip") marks += '<span class="dot f-m">don\'t remind</span>';
@@ -368,8 +375,13 @@ function mpBox(r, i, m) {
 function card(r, s) {
   var invs = r.invoices.map(function (i) {
     var id = esc(i.id), m = S.mp[i.id];
-    var h = '<div class="iv"><span>' + esc(i.number) + " · " + i.date.slice(8, 10) + "/" + i.date.slice(5, 7) + " · " + rupee(i.balance) + "</span>" +
+    var fs = firstSend(i);
+    var h = '<div class="iv"><span>' + esc(i.number) + " · " + i.date.slice(8, 10) + "/" + i.date.slice(5, 7) + " · " + rupee(i.balance) +
+      (fs && i.ofd === true ? '<span class="ofd-ok">OFD done</span>' : "") + "</span>" +
       (m ? "" : '<button data-a="ipaid" data-k="' + esc(r.key) + '" data-i="' + id + '">Mark paid</button>') + "</div>";
+    if (fs && i.ofd !== true) h += '<div class="ofd-no">CHECK IF OFD DONE<small>' +
+      (i.ofd === false ? "Not marked out for delivery yet" : "Can't see the delivery status") +
+      ". The message doesn't say \"on its way\". You can still send it.</small></div>";
     if (m) h += mpBox(r, i, m);
     return h;
   }).join("");
@@ -393,6 +405,7 @@ function card(r, s) {
     if (r.phone) acts += '<button data-a="wa" data-k="' + k + '">Open WhatsApp</button>';
   } else if (!r.unlinked.length && r.phone) {
     acts += '<button data-a="link" data-k="' + k + '">Make pay link</button>';
+    if (needsOfdCheck(r)) flags += '<span class="flag f-r">No pay link yet: check OFD, then press Make pay link</span>';
   }
   if (s !== "skip") {
     acts += '<button class="p" data-a="sent" data-k="' + k + '">Mark sent</button>';
