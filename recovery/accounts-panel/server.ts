@@ -102,6 +102,71 @@ const PAGE = String.raw`<!DOCTYPE html>
   .nw { white-space:nowrap; }
   #dmText { width:100%; min-height:90px; margin:6px 0; }
   @media (max-width:760px) { .oc .ocgrid { display:block; } .raw { margin-bottom:8px; } }
+  .sm { display:none; }
+  details.rawd > summary { cursor:pointer; font-size:13px; color:#555; margin-bottom:4px; }
+  .ricon { display:none; }
+  /* Phone layout (Somya, Dec 18): compact header, chips that scroll sideways, list rows as full-width cards. */
+  @media (max-width:760px) {
+    html, body { max-width:100%; overflow-x:hidden; }
+    .lg { display:none; } .sm { display:inline; }
+    header { position:static; padding:8px 10px; }
+    main { padding:8px 10px 60px; }
+    .hrow { margin-bottom:6px; }
+    .hrow .views { width:100%; display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; }
+    .views button { font-size:14px; padding:8px 4px; border-radius:9px; }
+    .badge { top:-7px; right:-5px; min-width:20px; height:20px; line-height:20px; font-size:11px; }
+    input, select, textarea { font-size:16px; } /* stops the phone zooming in on tap */
+    #remHead .rrow { flex-wrap:nowrap; }
+    #stamp { font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:1; min-width:0; }
+    #refresh { padding:5px 10px; font-size:14px; }
+    #remHead .rtop { margin-top:6px !important; }
+    #remHead .rtop .tabs { flex-wrap:nowrap; gap:5px; width:100%; }
+    #remHead .rtop .tabs button { flex:1; padding:6px 4px; font-size:13px; white-space:nowrap; }
+    #q { flex:1 1 100% !important; padding:7px 9px; }
+    #remHead .agerow { margin-top:6px !important; }
+    .agerow .ages { width:100%; min-width:0; }
+    .ages { flex-wrap:nowrap !important; overflow-x:auto; -webkit-overflow-scrolling:touch; padding-bottom:4px; scrollbar-width:none; }
+    .ages::-webkit-scrollbar { display:none; }
+    .ages button { flex:0 0 auto; padding:5px 9px; font-size:13px; border-radius:16px; white-space:nowrap; }
+    .ages button small { font-size:11px; }
+    #sum { font-size:12px; margin-top:4px !important; }
+    #listWrap { border-radius:10px; }
+    #list, #list tbody { display:block; }
+    #list tr { display:grid; grid-template-columns:1fr auto; column-gap:10px; border-bottom:1px solid var(--b); padding:8px 10px; }
+    #list tr:first-child { display:flex; gap:14px; padding:6px 10px; background:#fafafa; }
+    #list td, #list th { display:block; border:0; padding:0; }
+    #list tr.row td:first-child { grid-column:1 / -1; margin-bottom:3px; }
+    #list tr.row td:nth-child(2) { color:#444; font-size:13px; }
+    #list tr.row td:nth-child(2) .muted { display:inline; margin-left:4px; }
+    #list tr.row td.num { text-align:right; font-weight:700; font-size:15px; }
+    #list tr.row td.num .muted { font-weight:400; font-size:12px; }
+    #list tr.sel td:first-child { box-shadow:none; }
+    #list .nm { font-size:15px; }
+    .card { padding:10px; }
+    .acts { gap:8px; }
+    .acts button { flex:1 1 auto; padding:10px 12px; font-size:15px; }
+    .iv button { padding:6px 10px; font-size:13px; }
+    .mp select, .mp input { font-size:16px; } .mp input { width:100%; }
+    .back { padding:8px 12px; }
+    #recHead .bar { gap:6px; }
+    #recHead input[type=date] { width:9.5em; }
+    #rec { font-size:13px; }
+    #newHead .bar { gap:6px; }
+    .ocname { width:100%; font-size:16px; }
+    .ol, .ol tbody { display:block; }
+    .ol tr:first-child { display:none; }
+    .ol tr.li { display:grid; grid-template-columns:26px 1fr 112px; gap:4px; align-items:center; padding-top:6px; }
+    .ol tr.li td:nth-child(4) { grid-column:2 / -1; }
+    .ol tr.li td { padding:0; }
+    .ol tr.lf { display:block; padding:2px 0 6px 30px; }
+    .ol tr.lf td { display:inline; padding:0; }
+    .ol input { font-size:16px; padding:6px 7px; }
+    .ol input.q { width:64px; }
+    .oc .acts { margin-top:10px !important; }
+    .oc .acts button.p { flex:1 1 100%; padding:13px; font-size:16px; }
+    #dmName { min-width:0 !important; }
+    #dmRead { flex:1 1 100%; padding:11px; }
+  }
 </style>
 </head>
 <body>
@@ -120,7 +185,7 @@ const PAGE = String.raw`<!DOCTYPE html>
   <h1 id="htitle">Payment reminders</h1>
   <span class="tabs bar views" id="views">
     <button data-v="rem" class="on">Reminders</button>
-    <button data-v="rec">Payments recorded</button>
+    <button data-v="rec">Payments<span class="lg"> recorded</span></button>
     <button data-v="new">New orders<span class="badge hide" id="nbadge"></span></button>
   </span>
   <span></span>
@@ -151,13 +216,13 @@ const PAGE = String.raw`<!DOCTYPE html>
     <div class="muted" id="rsum" style="margin-top:6px"></div>
   </div>
   <div id="remHead">
-  <div class="bar">
+  <div class="bar rrow">
     <button class="p" id="refresh">Refresh</button>
     <span class="muted" id="stamp">Not refreshed yet</span>
   </div>
   <div id="drybox" class="dry hide">Test mode: payments are checked but nothing is written to Zoho, and pay links are not made yet.</div>
   <div id="stale" class="warn hide">The list is more than 30 minutes old. Press Refresh before you send, so anyone who paid drops off.</div>
-  <div class="bar" style="margin-top:8px">
+  <div class="bar rtop" style="margin-top:8px">
     <span class="tabs bar" id="tabs">
       <button data-t="open" class="on">Unpaid</button>
       <button data-t="hold">Held</button>
@@ -165,7 +230,7 @@ const PAGE = String.raw`<!DOCTYPE html>
     </span>
     <input id="q" placeholder="Search name or invoice" style="flex:1;min-width:140px">
   </div>
-  <div class="bar" style="margin-top:8px">
+  <div class="bar agerow" style="margin-top:8px">
     <span class="tabs bar ages" id="ages">
       <button data-age="0" class="on">All</button>
       <button data-age="10">Today</button>
@@ -287,6 +352,8 @@ function sortRows(rows) {
 // 10 = today, 1 = yesterday (less than 2 days), 2 = 2 to 4 days, 4 = more than 4 days. No overlap.
 function inBucket(day, n) { var a = daysAgo(day); return n === 10 ? a <= 0 : n === 1 ? a === 1 : n === 2 ? (a >= 2 && a <= 4) : n === 4 ? a > 4 : true; }
 var AGE_LABEL = { 0: "All unpaid", 10: "Today", 1: "Pending less than 2 days", 2: "Pending 2\u20134 days", 4: "Pending more than 4 days" };
+var AGE_SHORT = { 0: "All", 10: "Today", 1: "Under 2 days", 2: "2\u20134 days", 4: "Over 4 days" };
+function kRupee(n) { n = Math.round(n); return n >= 1000 ? "₹" + (Math.round(n / 100) / 10).toLocaleString("en-IN") + "k" : "₹" + n; }
 function oldInv(r, n) { return n ? r.invoices.filter(function (i) { return inBucket(i.date, n); }) : r.invoices; }
 function ageStats(rows, n) {
   var c = 0, ni = 0, amt = 0;
@@ -309,10 +376,12 @@ function render() {
   Array.prototype.forEach.call($("ages").children, function (b) {
     var n = +b.getAttribute("data-age"), st = ageStats(openRows, n);
     b.classList.toggle("on", n === S.age);
-    b.innerHTML = AGE_LABEL[n] + "<small>" + st.c + (st.c === 1 ? " customer · " : " customers · ") + st.i + (st.i === 1 ? " invoice · " : " invoices · ") + rupee(Math.round(st.amt)) + "</small>";
+    b.innerHTML = '<span class="lg">' + AGE_LABEL[n] + "<small>" + st.c + (st.c === 1 ? " customer · " : " customers · ") + st.i + (st.i === 1 ? " invoice · " : " invoices · ") + rupee(Math.round(st.amt)) + "</small></span>" +
+      '<span class="sm">' + AGE_SHORT[n] + "<small>" + st.c + " · " + kRupee(st.amt) + "</small></span>";
   });
-  $("sum").textContent = counts.open + (counts.open === 1 ? " customer · " : " customers · ") + ninv + (ninv === 1 ? " invoice · " : " invoices · ") + rupee(Math.round(amt.open)) + " due. " +
-    ny + " new to send (yellow), " + nb + " reminder" + (nb === 1 ? "" : "s") + " sent today (blue). Tab counts are customers.";
+  $("sum").innerHTML = '<span class="lg">' + esc(counts.open + (counts.open === 1 ? " customer · " : " customers · ") + ninv + (ninv === 1 ? " invoice · " : " invoices · ") + rupee(Math.round(amt.open)) + " due. " +
+    ny + " new to send (yellow), " + nb + " reminder" + (nb === 1 ? "" : "s") + " sent today (blue). Tab counts are customers.") + "</span>" +
+    '<span class="sm">' + esc(rupee(Math.round(amt.open)) + " due · " + ny + " new to send · " + nb + " sent today") + "</span>";
   var vis = sortRows(d.rows.filter(function (r) {
     var s = state(r);
     if (s !== S.tab) return false;
@@ -339,7 +408,7 @@ function render() {
     if (s === "skip") marks += '<span class="dot f-m">don\'t remind</span>';
     if (!r.phone) marks += '<span class="dot f-r">no phone</span>';
     html += '<tr class="row' + (r.key === S.sel ? " sel" : "") + (c ? " c" + c : "") + '" data-row="' + k + '"><td><div class="nm">' + esc(r.customer) + "</div>" + marks +
-      "</td><td>" + dm(r.oldest) + '<div class="muted">' + age + (age === 1 ? " day" : " days") + '</div></td><td class="num">' + rupee(r.total) +
+      "</td><td>" + dm(r.oldest) + '<div class="muted"><span class="sm">&middot; </span>' + age + (age === 1 ? " day" : " days") + '</div></td><td class="num">' + rupee(r.total) +
       (r.invoices.length > 1 ? '<div class="muted">' + r.invoices.length + " invoices</div>" : "") +
       (S.age && oldInv(r, S.age).length < r.invoices.length ? '<div class="muted">' + rupee(oldInv(r, S.age).reduce(function (t, i) { return t + i.balance; }, 0)) + " " + AGE_LABEL[S.age].toLowerCase() + "</div>" : "") + "</td></tr>";
   });
@@ -775,6 +844,7 @@ function noSummary() {
     var w = $("why_" + i); if (w) w.textContent = iss.length ? "Check: " + iss.join(" · ") : "";
   });
 }
+function narrow() { return window.matchMedia("(max-width:760px)").matches; }
 function pickBtns(names) { return names.map(function (n) { return '<button class="mini" data-a="pick" data-n="' + esc(n) + '">' + esc(n) + '</button>'; }).join(""); }
 function cardHtml(c, i) {
   var sug = (c.suggestions || []).map(function (s) { return s.name; });
@@ -787,7 +857,7 @@ function cardHtml(c, i) {
   if (c.source === "group" && !c.flat) h += '<div class="muted">No flat number in the message.' + (hist.length ? " " + esc(c.sender || "This sender") + " ordered before as: " + pickBtns(hist) : " Ask the customer, or type the name above.") + '</div>';
   else if (sug.length > 1) h += '<div class="muted">Saved names: ' + pickBtns(sug) + '</div>';
   h += '<div class="muted">' + (c.same_day ? "Open order for this name today: " + esc(c.same_day) + " (lines get added to it)" : "Makes a new order") + (c.recent && c.recent.length ? " · Orders in the last 3 days: " + c.recent.map(esc).join(", ") : "") + '</div>';
-  h += '<div class="ocgrid"><div class="raw">' + (c.raw || []).map(esc).join("<hr>") + '</div><div><table class="ol">';
+  h += '<div class="ocgrid"><details class="rawd"' + (narrow() ? "" : " open") + '><summary>Customer\'s message</summary><div class="raw">' + (c.raw || []).map(esc).join("<hr>") + '</div></details><div><table class="ol">';
   h += '<tr><th></th><th>Item</th><th>Qty</th><th>Description</th></tr>';
   c.lines.forEach(function (l, j) {
     var off = l.include ? "" : " off";
@@ -982,11 +1052,71 @@ if (S.pin || S.key) login();
 </html>
 `;
 const h = { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex" };
+// Phone preview with made-up data (no PIN, never calls the API): /phone-preview shows the page at 390px wide.
+const STUB = String.raw`<script>
+(function () {
+  var mem = { gpa_pin: "preview", gpa_who: "Rohit" };
+  Storage.prototype.getItem = function (k) { return k in mem ? mem[k] : null; };
+  Storage.prototype.setItem = function (k, v) { mem[k] = String(v); };
+  Storage.prototype.removeItem = function (k) { delete mem[k]; };
+  var T = new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+  function ago(n) { return new Date(Date.parse(T) - n * 86400000).toISOString().slice(0, 10); }
+  var now = new Date().toISOString();
+  function inv(id, d, amt, o) { var x = { id: "i" + id, number: "INV-0" + (45000 + id), date: d, balance: amt, is_new: d === T, sent: false, ofd: true }; for (var k in (o || {})) x[k] = o[k]; return x; }
+  function row(k, name, invs, o) { var x = { key: k, customer: name, phone: "+9190000000" + k.length, invoices: invs, total: invs.reduce(function (t, i) { return t + i.balance; }, 0), oldest: invs.map(function (i) { return i.date; }).sort()[0], maybe_paid: [], hold: null, skip: null, last_sent: null, unlinked: [], message: null }; for (var j in (o || {})) x[j] = o[j]; return x; }
+  var rows = [
+    row("a", "Sample Palm Villa 6", [inv(1, T, 412.5), inv(2, T, 384.43)], { last_sent: { by: "rohith", at: now } }),
+    row("b", "Demo Degrees A710", [inv(3, T, 651.56)], { last_sent: { by: "rohith", at: now } }),
+    row("c", "Demo Degrees B1604", [inv(4, T, 799.44, { ofd: false })]),
+    row("d", "Example Towers T3 C1104", [inv(5, ago(1), 693.96)]),
+    row("e", "Sample Greens 4071", [inv(6, ago(3), 1175.46), inv(7, ago(6), 820), inv(8, ago(9), 310.2)]),
+    row("f", "Demo Heights Q601", [inv(9, ago(2), 288.75)], { maybe_paid: [{ amount: 288.75, paid_at: now, vpa: "demo@upi" }] }),
+    row("g", "Example Lakeview J703", [inv(10, ago(5), 2135.8)]),
+    row("h", "Sample Court 2093", [inv(11, ago(1), 145)], { hold: { by: "somya", note: "credit chat" } })
+  ];
+  var cards = [
+    { source: "group", group: "Demo Fresh Fruits", sender: "Neha", at: now, name: "Demo Heights B703", flat: "B703", suggestions: [], sender_history: [], same_day: null, recent: [],
+      raw: ["Hi, please send 1 kg pomegranate, 2 bunch coriander and 6 bananas for tomorrow morning"], deliver_by: "10:30", row_ids: [1],
+      lines: [
+        { item: "Pomegranate large", qty: 1, desc: "", text: "1 kg pomegranate", flags: [], include: true, ok: true, from: "listener", options: ["Pomegranate medium", "Pomegranate small"] },
+        { item: "Coriander", qty: 0.5, desc: "2 bunch", text: "2 bunch coriander", flags: [], include: true, ok: true, from: "listener" },
+        { item: "Yelakki banana", qty: 6, desc: "6 pcs", text: "6 bananas", flags: ["check pieces"], include: true, ok: false, from: "listener" }] },
+    { source: "group", group: "Example Villas", sender: "+91 9xxxx", at: now, name: "Example Villa 127", flat: "127", suggestions: [], sender_history: [], same_day: "2026-12-18ExampleVilla127", recent: ["17 Dec"],
+      raw: ["Add 500g green peas please"], row_ids: [2],
+      lines: [{ item: "Green peas", qty: 0.5, desc: "", text: "500g green peas", flags: [], include: true, ok: true, from: "listener" }] }
+  ];
+  var catalog = [{ name: "Pomegranate large", unit: "kg" }, { name: "Coriander", unit: "kg" }, { name: "Yelakki banana", unit: "pcs" }, { name: "Green peas", unit: "kg" }];
+  function reply(b) {
+    var a = b.action;
+    if (a === "login") return { role: "staff", live: true };
+    if (a === "refresh") return { list: { rows: rows, unmatched: [] }, recon: { counts: {} }, live: true };
+    if (a === "orders_pending") return { cards: JSON.parse(JSON.stringify(cards)), catalog: catalog, date: T, log: [], refreshed_at: now, refreshed_by: "Rohit" };
+    if (a === "recorded") return { rows: [], from: b.from, to: b.to };
+    if (b.numbers) return { dates: {} };
+    return { error: "Preview only" };
+  }
+  window.fetch = function (u, o) {
+    var b = {}; try { b = JSON.parse((o && o.body) || "{}"); } catch (e) {}
+    var j = reply(b);
+    return Promise.resolve(new Response(JSON.stringify(j), { status: j.error ? 400 : 200, headers: { "content-type": "application/json" } }));
+  };
+  window.confirm = function () { return false; }; window.alert = function () {};
+  var v = new URLSearchParams(location.search).get("v");
+  if (v) window.addEventListener("load", function () { setTimeout(function () { var b = document.querySelector('[data-v="' + v + '"]'); if (b) b.click(); }, 300); });
+})();
+</script>`;
+const PREVIEW_APP = PAGE.replace("<script>\nvar API", STUB + "\n<script>\nvar API").replace("<title>", '<meta name="preview" content="1"><title>');
+const PREVIEW = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>Phone preview</title><style>body{margin:0;background:#ddd;font:14px system-ui;display:flex;gap:20px;padding:16px;flex-wrap:wrap}figure{margin:0}iframe{width:390px;height:844px;border:0;background:#fff;border-radius:18px;box-shadow:0 2px 12px #0003}</style></head><body>' +
+  '<figure><figcaption>Reminders (made-up data)</figcaption><iframe src="/phone-preview/app?v=rem"></iframe></figure>' +
+  '<figure><figcaption>New orders (made-up data)</figcaption><iframe src="/phone-preview/app?v=new"></iframe></figure></body></html>';
+const hp = { ...h, "X-Frame-Options": "SAMEORIGIN" };
 Bun.serve({
   port: Number(Bun.env.PORT || 3000),
   fetch(req) {
     const p = new URL(req.url).pathname.replace(/\/+$/, "");
     if (p === "" || p === "/accounts") return new Response(PAGE, { headers: h });
+    if (p === "/phone-preview") return new Response(PREVIEW, { headers: hp });
+    if (p === "/phone-preview/app") return new Response(PREVIEW_APP, { headers: hp });
     if (p === "/health") return new Response("ok");
     return new Response("Not found", { status: 404 });
   },
