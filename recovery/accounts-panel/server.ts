@@ -81,9 +81,12 @@ const PAGE = String.raw`<!DOCTYPE html>
   #rec td, #rec th { padding:7px 8px; }
   #rec .num { text-align:right; white-space:nowrap; }
   input[type=date] { padding:5px 6px; }
-  .hrow { display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px; }
-  .hrow h1 { margin:0; }
-  .hrow .views { margin-bottom:0; }
+  .hrow { display:grid; grid-template-columns:1fr auto 1fr; align-items:center; gap:8px; margin-bottom:8px; }
+  .hrow h1 { margin:0; font-size:16px; color:#555; }
+  .hrow .views { margin-bottom:0; justify-content:center; flex-wrap:nowrap; }
+  .views button { font-size:16px; font-weight:600; padding:9px 18px; border-radius:10px; position:relative; }
+  .badge { position:absolute; top:-8px; right:-8px; min-width:22px; height:22px; padding:0 6px; border-radius:11px; background:#e41e3f; color:#fff; font-size:12px; font-weight:700; line-height:22px; text-align:center; border:2px solid #fff; }
+  @media (max-width:760px) { .hrow { grid-template-columns:1fr; justify-items:center; } .hrow h1 { display:none; } .views button { font-size:14px; padding:8px 11px; } }
   button.mini { font-size:12px; padding:2px 7px; margin:2px 2px 0 0; }
   .ocname { font-weight:600; font-size:16px; width:300px; max-width:100%; }
   .oc .ocgrid { display:grid; grid-template-columns:minmax(200px,1fr) 2fr; gap:10px; margin-top:8px; align-items:start; }
@@ -117,8 +120,9 @@ const PAGE = String.raw`<!DOCTYPE html>
   <span class="tabs bar views" id="views">
     <button data-v="rem" class="on">Reminders</button>
     <button data-v="rec">Payments recorded</button>
-    <button data-v="new">New orders</button>
+    <button data-v="new">New orders<span class="badge hide" id="nbadge"></span></button>
   </span>
+  <span></span>
   </div>
   <div id="newHead" class="hide">
     <div class="bar">
@@ -228,7 +232,7 @@ function login() {
     if (S.who) localStorage.setItem("gpa_who", S.who);
     $("login").classList.add("hide"); $("app").classList.remove("hide");
     $("drybox").classList.toggle("hide", S.live);
-    refresh();
+    refresh(); pollNew();
   }).catch(function (e) {
     localStorage.removeItem("gpa_pin");
     $("login").classList.remove("hide"); $("app").classList.add("hide");
@@ -467,7 +471,7 @@ function setView(v) {
   ["remHead", "remMain"].forEach(function (id) { $(id).classList.toggle("hide", v !== "rem"); });
   ["newHead", "newMain"].forEach(function (id) { $(id).classList.toggle("hide", v !== "new"); });
   $("htitle").textContent = v === "new" ? "New orders" : v === "rec" ? "Payments recorded" : "Payment reminders";
-  if (v === "new" && !NO.d) loadNew();
+  if (v === "new") { if (!NO.d) loadNew(); else pollNew(); }
   if (v === "rec" && (!S.rec || (S.rec.to >= todayIST()))) loadRec();
   if (v === "rem") render();
 }
@@ -658,7 +662,7 @@ function renderNew() {
   var d = NO.d; if (!d) return;
   $("nstamp").textContent = d.refreshed_at ? "Last refreshed " + istTime(d.refreshed_at) + (d.refreshed_by ? " by " + d.refreshed_by : "") : "Not refreshed yet";
   $("newList").innerHTML = d.cards.length ? d.cards.map(cardHtml).join("") : '<div class="card muted">No group orders waiting. Press Refresh now to check again, or paste a DM above.</div>';
-  noSummary(); renderLog();
+  noSummary(); renderLog(); setBadge(d.cards.length);
 }
 function noSummary() {
   var d = NO.d; if (!d) return;
@@ -841,6 +845,23 @@ $("dmRead").onclick = function () {
     .then(function () { b.disabled = false; b.textContent = "Read order"; });
 };
 
+// Red count on New orders: orders waiting to be pushed. Checks every minute on its own (reads only; never pushes).
+function setBadge(n) { var e = $("nbadge"); e.textContent = n > 99 ? "99+" : String(n); e.classList.toggle("hide", !n); }
+function pollNew() {
+  if (!S.role || document.hidden) return;
+  api({ action: "orders_pending" }).then(function (j) {
+    var dms = NO.d ? NO.d.cards.filter(function (c) { return c.source === "dm"; }).length : 0;
+    setBadge(j.cards.length + dms);
+    var touched = NO.d ? NO.d.cards.some(function (c) { return c.touched; }) : false;
+    // On the New orders tab, bring in new group orders quietly unless Rohit is editing one.
+    if (S.view === "new" && NO.d && !touched && j.cards.length !== NO.d.cards.length - dms) {
+      j.cards = NO.d.cards.filter(function (c) { return c.source === "dm"; }).concat(j.cards);
+      j.refreshed_at = NO.d.refreshed_at; j.refreshed_by = NO.d.refreshed_by; NO.d = j; renderNew();
+    }
+  }).catch(function () {});
+}
+setInterval(pollNew, 60000);
+document.addEventListener("visibilitychange", function () { if (!document.hidden) pollNew(); });
 $("go").onclick = login;
 $("pin").onkeydown = function (e) { if (e.key === "Enter") login(); };
 $("refresh").onclick = refresh;
