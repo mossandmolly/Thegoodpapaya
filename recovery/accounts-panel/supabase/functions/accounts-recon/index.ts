@@ -13,6 +13,11 @@
 //   skip/unskip: edit the never-remind list.
 //   apply      : owner only — apply one unmatched payment to chosen invoices.
 //   dismiss    : owner only — clear an unmatched payment (already handled by hand).
+//   recorded   : payments for a date range (IST, default today), with how each was
+//                recorded in Zoho; runs a recon first when the range includes today.
+//   mark_paid  : one invoice paid by hand. commit false = read Zoho's live balance for
+//                the confirm; commit true = record it in Zoho, set the order and line
+//                items paid, and log who and when (shows in the recorded tab).
 //
 // Safety: recon_settings.live = false (default) is a dry run — no Zoho write,
 // no orders write, no Razorpay link made or cancelled. Only reminder_log /
@@ -238,12 +243,14 @@ async function recon(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>) {
     const payDate = istDate(p.created_at);
     let outcome = 'unmatched', applied = 0, note = '', suggestion: any = null;
     const sos: string[] = [], nums: string[] = [];
+    let customer = '';
     try {
       if (kind === 'link' || kind === 'bulk') {
         const list = kind === 'link' ? [n.sales_order_id] : String(n.sales_order_ids).split(',');
         let left = amt, anyUnpaid = false, remade = false;
         for (const so of list) {
           const ord = ordBySo.get(so); sos.push(so);
+          if (ord?.customer_name && !customer) customer = ord.customer_name;
           const inv = ord?.zoho_invoice_id ? unpaid.get(ord.zoho_invoice_id) : undefined;
           if (!inv) continue;
           anyUnpaid = true;
@@ -254,9 +261,10 @@ async function recon(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>) {
           if (left <= 0) break;
         }
         outcome = !anyUnpaid ? 'already_paid' : applied > 0 ? (ctx.live ? 'applied' : 'would_apply') : remade ? 'error' : 'already_paid';
+        if (outcome === 'already_paid' && !nums.length) nums.push(...list.map((so: string) => ordBySo.get(so)?.invoice_number).filter(Boolean) as string[]);
         if (applied > 0) note = `Zoho still showed ₹${inr(applied)} due on ${nums.join(', ')}` + (remade ? `; ${note}` : '');
       } else {
-        // QR / no notes: phone from the UPI id (e.g. 98xxxxxxxx@okbank) or the contact.
+        // QR / no notes: phone from the UPI id (e.g. 9910250975@pthdfc) or the contact.
         const ph = phone10(String(p.vpa || '').split(/[@-]/)[0]) || (phone10(p.contact) !== '9999999999' ? phone10(p.contact) : '');
         const cands = (invByPhone.get(ph) || []).filter((i) => i.balance > 0 && i.date <= payDate && !(i.created && i.created > p.created_at)).sort((a, b) => a.date.localeCompare(b.date));
         const one = cands.filter((i) => Math.abs(i.balance - amt) <= 1);
@@ -266,6 +274,7 @@ async function recon(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>) {
         else if (cands.length > 1 && Math.abs(sum - amt) <= 1) pick = cands;
         if (ph && pick.length) {
           let left = amt;
+          customer = pick[0].customer;
           for (const inv of pick) {
             const ord = ordByInv.get(inv.id);
             if (ord) sos.push(ord.sales_order_id);
@@ -291,13 +300,13 @@ async function recon(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>) {
     counts[outcome] = (counts[outcome] || 0) + 1;
     rows.push({
       payment_id: p.id, paid_at: new Date(p.created_at * 1000).toISOString(), amount: amt, vpa: p.vpa || null, contact: p.contact || null,
-      kind, notes: Object.keys(n).length ? n : null, outcome, sales_order_ids: sos, invoice_numbers: nums, applied_amount: applied,
+      kind, notes: Object.keys(n).length ? n : null, customer: customer || null, outcome, sales_order_ids: sos, invoice_numbers: nums, applied_amount: applied,
       note, suggestion, last_run: ctx.runId, updated_at: new Date().toISOString(),
     });
   }
-  // Store only what's useful: anything not plain "already paid" (keeps the table small),
-  // plus already-paid rows that were previously unmatched (so they drop off the list).
-  const keep = rows.filter((r) => r.outcome !== 'already_paid' || prior.has(r.payment_id) || work.find((w) => w.id === r.payment_id)?._old);
+  // Store every payment we looked at, "already paid" ones too, so the Recorded tab can show
+  // what happened in the background (who, how much, which invoice, when).
+  const keep = rows;
   for (let i = 0; i < keep.length; i += 200) await s.from('recon_payments').upsert(keep.slice(i, i + 200));
 
   if (ctx.live) {
@@ -415,19 +424,72 @@ async function applyManual(ctx: Ctx, unpaid: Map<string, ZInv>, paymentId: strin
   const { data: rp } = await s.from('recon_payments').select('*').eq('payment_id', paymentId).maybeSingle();
   if (!rp) return { error: 'Payment not found' };
   if (['applied', 'resolved'].includes(rp.outcome)) return { error: 'Already applied' };
-  let left = +rp.amount, applied = 0; const nums: string[] = []; const sos: string[] = [];
+  let left = +rp.amount, applied = 0, cust = ''; const nums: string[] = []; const sos: string[] = [];
   const ords = await ordersBy(s, 'zoho_invoice_id', invoiceIds);
   const p = { id: paymentId, created_at: Math.floor(new Date(rp.paid_at).getTime() / 1000) };
   for (const id of invoiceIds) {
     const inv = unpaid.get(id); if (!inv) continue;
     const ord = ords.find((o) => o.zoho_invoice_id === id);
     const got = await applySlice(ctx, p, inv, left, ord);
-    if (got > 0) { applied = r2(applied + got); left = r2(left - got); nums.push(inv.number); if (ord) sos.push(ord.sales_order_id); }
+    if (got > 0) { applied = r2(applied + got); left = r2(left - got); nums.push(inv.number); if (ord) sos.push(ord.sales_order_id); cust = cust || inv.customer; }
     if (left <= 0) break;
   }
   if (!applied) return { error: 'Those invoices are not unpaid in Zoho now' };
-  await s.from('recon_payments').update({ outcome: ctx.live ? 'resolved' : rp.outcome, applied_amount: applied, invoice_numbers: nums, sales_order_ids: sos, resolved_by: 'owner', note: (ctx.live ? 'Applied by hand' : 'Dry run: would apply by hand') + ` to ${nums.join(', ')}`, updated_at: new Date().toISOString() }).eq('payment_id', paymentId);
+  await s.from('recon_payments').update({ outcome: ctx.live ? 'resolved' : rp.outcome, customer: cust || rp.customer || null, applied_amount: applied, invoice_numbers: nums, sales_order_ids: sos, resolved_by: 'owner', note: (ctx.live ? 'Applied by hand' : 'Dry run: would apply by hand') + ` to ${nums.join(', ')}`, updated_at: new Date().toISOString() }).eq('payment_id', paymentId);
   return { dry_run: !ctx.live, applied, invoices: nums, left_over: left };
+}
+
+// ── mark one invoice paid by hand (panel button, after a confirm) ───────
+// Same steps as mark-order-paid's commit: re-read Zoho's live balance, record a
+// payment for exactly that, set the order paid and close its link/QR. Also sets
+// the invoice's line items paid (the site falls back to them for invoices with
+// no order), and logs who marked it and when in recon_payments (outcome
+// 'marked_paid'), so it shows in the Payments recorded tab.
+async function markPaid(ctx: Ctx, body: any, by: string) {
+  const s = ctx.s;
+  const id = String(body.invoice_id || '');
+  if (!/^\d+$/.test(id)) return { error: 'Missing invoice' };
+  ctx.token = ctx.token || await zohoToken(s);
+  const inv = await zohoInvoice(ctx.token, id); ctx.zohoCalls++;
+  const bal = r2(parseFloat(inv.balance ?? '0')), total = r2(parseFloat(inv.total ?? '0'));
+  const ord = (await ordersBy(s, 'zoho_invoice_id', [id]))[0];
+  const info = { invoice_id: id, number: inv.invoice_number, customer: inv.customer_name, date: inv.date, zoho_balance: bal, zoho_total: total, zoho_status: inv.status, has_order: !!ord };
+  if (!body.commit) return { live: ctx.live, ...info };
+  if (!ctx.live) return { dry_run: true, ...info };
+  const method = body.method === 'cash' ? 'cash' : 'online';
+  if (bal > 0) {
+    const res = await fetch(zUrl('/customerpayments'), {
+      method: 'POST',
+      headers: { Authorization: `Zoho-oauthtoken ${ctx.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        customer_id: inv.customer_id, payment_mode: method === 'cash' ? 'cash' : 'onlinepayment', amount: bal, date: todayIST(),
+        reference_number: `Panel ${method} - ${by}`.slice(0, 50),
+        invoices: [{ invoice_id: id, amount_applied: bal }],
+      }),
+    });
+    ctx.zohoCalls++;
+    const d = await res.json();
+    if (!res.ok) throw new Error(d?.message || `Zoho payment failed (${res.status})`);
+  }
+  const now = new Date().toISOString();
+  if (ord) {
+    const { error } = await s.from('orders').update({
+      balance_due: 0, amount_paid: bal > 0 ? r2(+(ord.amount_paid ?? 0) + bal) : total,
+      payment_collected: true, payment_collected_method: method, payment_collected_at: now,
+      qr_code_id: null, qr_image_url: null, qr_created_at: null, razorpay_link_id: null, razorpay_url: null,
+      payment_pending_verification: false, payment_claimed_method: null, payment_claimed_at: null, payment_claimed_by: null,
+    }).eq('sales_order_id', ord.sales_order_id);
+    if (error) throw new Error(`Zoho is paid, but the order didn't update: ${error.message}`);
+    try { if (ord.razorpay_link_id) await rzpCancelLink(ord.razorpay_link_id); if (ord.qr_code_id) await rzpCloseQr(ord.qr_code_id); } catch (_) { /* best effort */ }
+  }
+  await s.from('invoice_line_items').update({ payment_status: 'paid', balance: 0, amount_paid: total, updated_at: now }).eq('zoho_invoice_id', id);
+  const note = (bal > 0 ? `Marked paid by ${by} (${method})` : `Marked paid by ${by}; Zoho already showed it paid`) + (body.note ? `: ${String(body.note).slice(0, 200)}` : '');
+  await s.from('recon_payments').insert({
+    payment_id: `manual_${id}_${Date.now()}`, paid_at: now, amount: bal > 0 ? bal : total, kind: 'manual', customer: inv.customer_name,
+    outcome: 'marked_paid', invoice_numbers: [inv.invoice_number], sales_order_ids: ord ? [ord.sales_order_id] : [], applied_amount: bal,
+    resolved_by: by, note, updated_at: now,
+  });
+  return { ok: true, recorded: bal, ...info };
 }
 
 // ── main ────────────────────────────────────────────────────────────────
@@ -464,6 +526,39 @@ Deno.serve(async (req) => {
       if (!rp) throw new Error('Payment not found');
       await s.from('recon_payments').update({ outcome: 'resolved', resolved_by: by, note: `Dismissed by ${by}${body.note ? ': ' + String(body.note).slice(0, 200) : ''} (was: ${rp.note || ''})`, updated_at: new Date().toISOString() }).eq('payment_id', body.payment_id);
       return json({ ok: true });
+    }
+
+    if (action === 'mark_paid') {
+      const out = await markPaid(ctx, body, by);
+      return json(out);
+    }
+    if (action === 'recorded') {
+      // Payments for a date range (IST days, default today). Runs a recon first when the range
+      // includes today, so the list shows what has happened up to now.
+      const today = todayIST();
+      const from = /^\d{4}-\d{2}-\d{2}$/.test(body.from || '') ? body.from : today;
+      const to = /^\d{4}-\d{2}-\d{2}$/.test(body.to || '') ? body.to : from;
+      let recon_run: any = null;
+      if (to >= today && body.no_recon !== true) {
+        const { data: run } = await s.from('recon_runs').insert({ trigger: `recorded:${role}`, live: ctx.live }).select('id').single();
+        runId = run?.id ?? 0; ctx.runId = runId;
+        ctx.token = await zohoToken(s);
+        const z = await zohoUnpaid(ctx.token); ctx.zohoCalls += z.calls;
+        recon_run = await recon(ctx, settings, new Map(z.list.map((i) => [i.id, i])));
+        await s.from('recon_runs').update({ finished_at: new Date().toISOString(), summary: { recon: recon_run, zoho_calls: ctx.zohoCalls } }).eq('id', runId);
+      }
+      const start = new Date(`${from}T00:00:00+05:30`).toISOString();
+      const end = new Date(new Date(`${to}T00:00:00+05:30`).getTime() + 86400e3).toISOString();
+      const rows: any[] = [];
+      for (let off = 0; off < 5000; off += 1000) {
+        const { data, error } = await s.from('recon_payments').select('payment_id,paid_at,amount,vpa,kind,customer,outcome,invoice_numbers,applied_amount,note,resolved_by,updated_at')
+          .gte('paid_at', start).lt('paid_at', end).order('paid_at', { ascending: false }).range(off, off + 999);
+        if (error) throw new Error(error.message);
+        rows.push(...(data ?? []));
+        if ((data ?? []).length < 1000) break;
+      }
+      const { data: st } = await s.from('recon_settings').select('last_payment_ts').eq('id', 1).single();
+      return json({ live: ctx.live, from, to, rows, checked_up_to: st?.last_payment_ts ? new Date(+st.last_payment_ts * 1000).toISOString() : null, recon: recon_run });
     }
 
     // Everything below reads Zoho.

@@ -34,3 +34,10 @@ select content::jsonb->'recon' from net._http_response where id = <returned id>;
 - recon_settings.live = true: each Refresh now records matched Razorpay payments in Zoho and makes real pay links.
 - Panel online at https://accounts-panel-production.up.railway.app (Railway project WListener, service accounts-panel, id 19703643-5015-45c2-88da-868a2a4ad683). Source: panel/server.ts.
 - First live recon: 511 captured payments checked, 473 already paid in Zoho, 0 new to record, 24 unmatched.
+
+## 18 Dec 2026 update
+- Reminders view is now a split pane: a sortable list on the left (customer, oldest invoice, amount due; click a header to sort, the choice is remembered), and the selected customer's message, link and buttons on the right. On a phone, tapping a name opens the details and "Back to list" returns.
+- New "Payments recorded" view: every Razorpay payment for a date range (default today), with customer, time, amount, invoice and how it reached Zoho (recorded by the recon, already paid in Zoho, or by hand). Sort by name, time or amount; search by name or invoice; tick "Include payments not recorded" to see unmatched ones too. When the range includes today it runs a recon first.
+- Edge function: new `recorded` action; the recon now stores already-paid payments with the customer name. SQL in sql/003_recorded_tab.sql.
+- Mark paid per invoice (accounts-recon v4, action `mark_paid`): the panel first reads Zoho (commit false) and shows the balance; on confirm it records a Zoho customer payment for the live balance (cash or online), updates the order like mark-order-paid (balance 0, link/QR cancelled), sets invoice_line_items to paid so the website shows it, and logs a `recon_payments` row (kind manual, outcome marked_paid, resolved_by = who) that shows in Payments recorded. `private.call_accounts_recon` does not allow mark_paid on purpose.
+- Payments recorded tab has < and > buttons that move the date range back or forward by its own length (never past today).
