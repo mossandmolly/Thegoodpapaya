@@ -57,6 +57,9 @@ const PAGE = String.raw`<!DOCTYPE html>
   .inv { font-size:13px; color:#444; margin:4px 0; }
   .iv { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:3px 0; border-bottom:1px dashed #eee; }
   .iv button { font-size:12px; padding:3px 8px; }
+  .ofd-no { display:block; margin:4px 0 6px; padding:6px 8px; border-radius:6px; background:#fde7e5; color:#b3140a; border:2px solid #d93025; font-weight:800; font-size:15px; letter-spacing:.3px; }
+  .ofd-no small { display:block; font-weight:600; font-size:12px; letter-spacing:0; color:#8a1c14; }
+  .ofd-ok { display:inline-block; margin-left:6px; padding:1px 6px; border-radius:6px; background:#e3f4e8; color:#145c2b; font-weight:700; font-size:12px; }
   .mp { background:#f6f8f4; border:1px solid #dfe6d8; border-radius:6px; padding:8px; margin:4px 0 8px; font-size:13px; }
   .mp select, .mp input { font-size:13px; padding:4px; margin:4px 4px 4px 0; }
   .mp input { width:60%; }
@@ -78,6 +81,23 @@ const PAGE = String.raw`<!DOCTYPE html>
   #rec td, #rec th { padding:7px 8px; }
   #rec .num { text-align:right; white-space:nowrap; }
   input[type=date] { padding:5px 6px; }
+  .hrow { display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px; }
+  .hrow h1 { margin:0; }
+  .hrow .views { margin-bottom:0; }
+  button.mini { font-size:12px; padding:2px 7px; margin:2px 2px 0 0; }
+  .ocname { font-weight:600; font-size:16px; width:300px; max-width:100%; }
+  .oc .ocgrid { display:grid; grid-template-columns:minmax(200px,1fr) 2fr; gap:10px; margin-top:8px; align-items:start; }
+  .raw { white-space:pre-wrap; background:#fafafa; border:1px solid #eee; border-radius:8px; padding:8px; font-size:13px; }
+  .raw hr { border:0; border-top:1px dashed #ccc; margin:6px 0; }
+  .ol td, .ol th { border-bottom:0; padding:3px 4px; }
+  .ol tr.lf td { border-bottom:1px dashed #eee; padding-top:0; font-size:12px; color:#666; }
+  .ol input { font-size:13px; padding:3px 5px; width:100%; }
+  .ol input[type=checkbox] { width:auto; }
+  .ol input.q { width:72px; }
+  .ol tr.off { opacity:.45; }
+  .nw { white-space:nowrap; }
+  #dmText { width:100%; min-height:90px; margin:6px 0; }
+  @media (max-width:760px) { .oc .ocgrid { display:block; } .raw { margin-bottom:8px; } }
 </style>
 </head>
 <body>
@@ -92,11 +112,26 @@ const PAGE = String.raw`<!DOCTYPE html>
 
 <div id="app" class="hide">
 <header>
-  <h1>Payment reminders</h1>
+  <div class="hrow">
+  <h1 id="htitle">Payment reminders</h1>
   <span class="tabs bar views" id="views">
     <button data-v="rem" class="on">Reminders</button>
     <button data-v="rec">Payments recorded</button>
+    <button data-v="new">New orders</button>
   </span>
+  </div>
+  <div id="newHead" class="hide">
+    <div class="bar">
+      <button class="p" id="nrefresh">Refresh now</button>
+      <span class="muted" id="nstamp">Not refreshed yet</span>
+    </div>
+    <div class="bar" style="margin-top:8px">
+      <label class="muted">Delivery date <input type="date" id="ndate"></label>
+      <button id="npushall" disabled>Push all ready</button>
+    </div>
+    <div class="muted" id="nsum" style="margin-top:6px"></div>
+    <div id="nmsg" style="margin-top:4px;color:var(--g);font-size:13px"></div>
+  </div>
   <div id="recHead" class="hide">
     <div class="bar">
       <button id="rprev" title="Previous day">&lt;</button>
@@ -128,6 +163,8 @@ const PAGE = String.raw`<!DOCTYPE html>
   <div class="bar" style="margin-top:8px">
     <span class="tabs bar ages" id="ages">
       <button data-age="0" class="on">All</button>
+      <button data-age="10">Today</button>
+      <button data-age="1">Pending less than 2 days</button>
       <button data-age="2">Pending 2&ndash;4 days</button>
       <button data-age="4">Pending more than 4 days</button>
     </span>
@@ -136,6 +173,17 @@ const PAGE = String.raw`<!DOCTYPE html>
   </div>
 </header>
 <main>
+  <div id="newMain" class="hide">
+    <div class="card">
+      <div class="name">Paste a DM order</div>
+      <textarea id="dmText" placeholder="Paste the customer's WhatsApp message here"></textarea>
+      <div class="bar"><input id="dmName" list="sg_dm" placeholder="Customer name with flat, e.g. Apr T6 G603" style="flex:1;min-width:180px"><datalist id="sg_dm"></datalist><button class="p" id="dmRead">Read order</button></div>
+      <div class="muted" style="margin-top:6px">Nothing goes in until you press Push order on its card.</div>
+    </div>
+    <datalist id="catList"></datalist>
+    <div id="newList"></div>
+    <div class="card"><div class="name">Pushed and cleared (last 24 hours)</div><div id="nlog" style="overflow:auto"></div></div>
+  </div>
   <div id="recMain" class="hide"><div id="recWrap"><table id="rec"></table></div></div>
   <div id="remMain">
   <div class="split">
@@ -208,6 +256,9 @@ function state(r) {
 }
 // Yellow: a new invoice whose first link hasn't been marked sent (stays across days).
 function newUnsent(r) { return r.invoices.some(function (i) { return i.is_new && !i.sent; }); }
+// Today's invoice, or a new one whose first link isn't sent yet: its message says "on its way" only when OFD is done.
+function firstSend(i) { return i.date === todayIST() || (i.is_new && !i.sent); }
+function needsOfdCheck(r) { return r.invoices.some(function (i) { return firstSend(i) && i.ofd !== true; }); }
 // Blue: a reminder was marked sent today (IST); gone the next day.
 function sentToday(r) { return !!(r.last_sent && istDay(r.last_sent.at) === todayIST()); }
 function tint(r) { return state(r) !== "open" ? "" : newUnsent(r) ? "y" : sentToday(r) ? "b" : ""; }
@@ -225,8 +276,9 @@ function sortRows(rows) {
 }
 
 // Age filter (Somya, Dec 18): buckets by invoice date. 2 = pending 2 to 4 days, 4 = pending more than 4 days.
-function inBucket(day, n) { var a = daysAgo(day); return n === 2 ? (a >= 2 && a <= 4) : n === 4 ? a > 4 : true; }
-var AGE_LABEL = { 0: "All unpaid", 2: "Pending 2\u20134 days", 4: "Pending more than 4 days" };
+// 10 = today, 1 = yesterday (less than 2 days), 2 = 2 to 4 days, 4 = more than 4 days. No overlap.
+function inBucket(day, n) { var a = daysAgo(day); return n === 10 ? a <= 0 : n === 1 ? a === 1 : n === 2 ? (a >= 2 && a <= 4) : n === 4 ? a > 4 : true; }
+var AGE_LABEL = { 0: "All unpaid", 10: "Today", 1: "Pending less than 2 days", 2: "Pending 2\u20134 days", 4: "Pending more than 4 days" };
 function oldInv(r, n) { return n ? r.invoices.filter(function (i) { return inBucket(i.date, n); }) : r.invoices; }
 function ageStats(rows, n) {
   var c = 0, ni = 0, amt = 0;
@@ -273,6 +325,7 @@ function render() {
     var s = state(r), age = daysAgo(r.oldest), k = esc(r.key), marks = "", c = tint(r);
     if (c === "y") marks += '<span class="dot f-y">new: send link</span>';
     if (c === "b") marks += '<span class="dot f-b">reminder sent</span>';
+    if (s === "open" && needsOfdCheck(r)) marks += '<span class="dot f-r"><b>check OFD</b></span>';
     if (r.maybe_paid.length) marks += '<span class="dot f-a">may have paid</span>';
     if (s === "hold") marks += '<span class="dot f-a">held</span>';
     if (s === "skip") marks += '<span class="dot f-m">don\'t remind</span>';
@@ -322,8 +375,13 @@ function mpBox(r, i, m) {
 function card(r, s) {
   var invs = r.invoices.map(function (i) {
     var id = esc(i.id), m = S.mp[i.id];
-    var h = '<div class="iv"><span>' + esc(i.number) + " · " + i.date.slice(8, 10) + "/" + i.date.slice(5, 7) + " · " + rupee(i.balance) + "</span>" +
+    var fs = firstSend(i);
+    var h = '<div class="iv"><span>' + esc(i.number) + " · " + i.date.slice(8, 10) + "/" + i.date.slice(5, 7) + " · " + rupee(i.balance) +
+      (fs && i.ofd === true ? '<span class="ofd-ok">OFD done</span>' : "") + "</span>" +
       (m ? "" : '<button data-a="ipaid" data-k="' + esc(r.key) + '" data-i="' + id + '">Mark paid</button>') + "</div>";
+    if (fs && i.ofd !== true) h += '<div class="ofd-no">CHECK IF OFD DONE<small>' +
+      (i.ofd === false ? "Not marked out for delivery yet" : "Can't see the delivery status") +
+      ". The message doesn't say \"on its way\". You can still send it.</small></div>";
     if (m) h += mpBox(r, i, m);
     return h;
   }).join("");
@@ -347,6 +405,7 @@ function card(r, s) {
     if (r.phone) acts += '<button data-a="wa" data-k="' + k + '">Open WhatsApp</button>';
   } else if (!r.unlinked.length && r.phone) {
     acts += '<button data-a="link" data-k="' + k + '">Make pay link</button>';
+    if (needsOfdCheck(r)) flags += '<span class="flag f-r">No pay link yet: check OFD, then press Make pay link</span>';
   }
   if (s !== "skip") {
     acts += '<button class="p" data-a="sent" data-k="' + k + '">Mark sent</button>';
@@ -405,7 +464,10 @@ function setView(v) {
   S.view = v;
   Array.prototype.forEach.call($("views").children, function (b) { b.classList.toggle("on", b.getAttribute("data-v") === v); });
   ["recHead", "recMain"].forEach(function (id) { $(id).classList.toggle("hide", v !== "rec"); });
-  ["remHead", "remMain"].forEach(function (id) { $(id).classList.toggle("hide", v === "rec"); });
+  ["remHead", "remMain"].forEach(function (id) { $(id).classList.toggle("hide", v !== "rem"); });
+  ["newHead", "newMain"].forEach(function (id) { $(id).classList.toggle("hide", v !== "new"); });
+  $("htitle").textContent = v === "new" ? "New orders" : v === "rec" ? "Payments recorded" : "Payment reminders";
+  if (v === "new" && !NO.d) loadNew();
   if (v === "rec" && (!S.rec || (S.rec.to >= todayIST()))) loadRec();
   if (v === "rem") render();
 }
@@ -471,6 +533,7 @@ document.addEventListener("click", function (e) {
   var tr = e.target.closest("tr[data-row]");
   if (tr) { S.sel = tr.getAttribute("data-row"); document.body.classList.add("open"); render(); if (window.innerWidth <= 760) window.scrollTo(0, 0); return; }
   var b = e.target.closest("button"); if (!b) return;
+  if (b.closest("#newMain")) return; // New orders has its own handler
   var a = b.getAttribute("data-a"), k = b.getAttribute("data-k"), p = b.getAttribute("data-p");
   if (b.parentNode && b.parentNode.id === "tabs") { S.tab = b.getAttribute("data-t"); S.sel = null; S.selIdx = 0; document.body.classList.remove("open"); render(); return; }
   if (b.parentNode && b.parentNode.id === "ages") { S.age = +b.getAttribute("data-age"); S.sel = null; S.selIdx = 0; document.body.classList.remove("open"); render(); return; }
@@ -547,6 +610,237 @@ document.addEventListener("click", function (e) {
     api({ action: "dismiss", payment_id: p, note: why2 }).then(function () { S.data.unmatched = S.data.unmatched.filter(function (x) { return x.payment_id !== p; }); done(); }).catch(fail);
   }
 });
+// ── New orders: group orders from the listener and pasted DMs. Nothing goes in until Rohit presses Push. ──
+var NO = { d: null, cat: {}, nameT: null, dateSet: false };
+var SOFT_OK = { "listener missed this": 1 };
+function noCat(it) { return it ? NO.cat[String(it).trim().toLowerCase()] : null; }
+function noUnit(it) { var c = noCat(it); return c ? c.unit : ""; }
+function noFix(it) { var c = noCat(it); return c ? c.name : it; }
+function blocking(f) { return !SOFT_OK[f] && f.indexOf("not in catalog") !== 0; }
+function badQty(l) { var q = Number(l.qty); return l.qty == null || l.qty === "" || !(q > 0) || q > 100; }
+function hardIssues(c) {
+  var out = [];
+  if (!/\d/.test(c.name || "")) out.push("needs a name with flat number");
+  var inc = c.lines.filter(function (l) { return l.include; });
+  if (!inc.length) out.push("no lines ticked");
+  inc.forEach(function (l) {
+    if (!noCat(l.item)) out.push(l.item ? "not in catalog: " + l.item : "a ticked line has no item");
+    else if (badQty(l)) out.push("check qty for " + l.item);
+  });
+  return out;
+}
+function cardIssues(c) {
+  var out = hardIssues(c);
+  c.lines.forEach(function (l) {
+    if (l.include && !l.ok) (l.flags || []).forEach(function (f) { if (blocking(f) && out.indexOf(f) < 0) out.push(f); });
+    if (l.include && !l.ok && noCat(l.item) && noCat(l.item).oos && out.indexOf("out of stock") < 0) out.push("out of stock");
+  });
+  return out;
+}
+function loadNew() {
+  var touched = NO.d ? NO.d.cards.filter(function (c) { return c.touched && c.source === "group"; }).length : 0;
+  if (touched && !confirm("Refreshing resets your edits on " + touched + " group order" + (touched > 1 ? "s" : "") + " you haven't pushed yet. Refresh anyway?")) return;
+  var b = $("nrefresh"); b.disabled = true; b.textContent = "Refreshing…";
+  api({ action: "orders_pending", refresh: true }).then(function (j) {
+    var dms = NO.d ? NO.d.cards.filter(function (c) { return c.source === "dm"; }) : [];
+    NO.cat = {};
+    j.catalog.forEach(function (c) { NO.cat[c.name.toLowerCase()] = c; });
+    $("catList").innerHTML = j.catalog.map(function (c) { return '<option value="' + esc(c.name) + '">' + esc(c.oos ? "out of stock" : c.unit) + '</option>'; }).join("");
+    j.cards = dms.concat(j.cards);
+    NO.d = j;
+    if (!NO.dateSet) $("ndate").value = j.date;
+    $("nmsg").textContent = "";
+    renderNew();
+  }).catch(function (e) { alert("Could not load new orders: " + e.message); })
+    .then(function () { b.disabled = false; b.textContent = "Refresh now"; });
+}
+function renderNew() {
+  var d = NO.d; if (!d) return;
+  $("nstamp").textContent = d.refreshed_at ? "Last refreshed " + istTime(d.refreshed_at) + (d.refreshed_by ? " by " + d.refreshed_by : "") : "Not refreshed yet";
+  $("newList").innerHTML = d.cards.length ? d.cards.map(cardHtml).join("") : '<div class="card muted">No group orders waiting. Press Refresh now to check again, or paste a DM above.</div>';
+  noSummary(); renderLog();
+}
+function noSummary() {
+  var d = NO.d; if (!d) return;
+  var ready = d.cards.filter(function (c) { return !cardIssues(c).length; }).length;
+  $("nsum").textContent = d.cards.length + " waiting · " + ready + " ready to push · " + (d.cards.length - ready) + " need a look";
+  $("npushall").textContent = "Push all ready (" + ready + ")"; $("npushall").disabled = !ready;
+  d.cards.forEach(function (c, i) {
+    var el = $("st_" + i); if (!el) return;
+    var iss = cardIssues(c);
+    el.className = "flag " + (iss.length ? "f-a" : "f-g"); el.textContent = iss.length ? "Needs a look" : "Ready";
+    var w = $("why_" + i); if (w) w.textContent = iss.length ? "Check: " + iss.join(" · ") : "";
+  });
+}
+function pickBtns(names) { return names.map(function (n) { return '<button class="mini" data-a="pick" data-n="' + esc(n) + '">' + esc(n) + '</button>'; }).join(""); }
+function cardHtml(c, i) {
+  var sug = (c.suggestions || []).map(function (s) { return s.name; });
+  var hist = c.sender_history || [];
+  var src = c.source === "dm" ? "Pasted DM" : esc(c.group || "") + (c.sender ? " · " + esc(c.sender) : "");
+  var h = '<div class="card oc" data-c="' + i + '">';
+  h += '<div class="top"><div style="flex:1;min-width:0"><input class="ocname" data-f="name" list="sg_' + i + '" value="' + esc(c.name) + '" placeholder="Name with flat, e.g. Apr T6 G603">';
+  h += '<datalist id="sg_' + i + '">' + sug.concat(hist).map(function (n) { return '<option value="' + esc(n) + '">'; }).join("") + '</datalist>';
+  h += '<div class="muted">' + src + (c.at ? " · " + esc(istTime(c.at)) : "") + '</div></div><span class="flag" id="st_' + i + '"></span></div>';
+  if (c.source === "group" && !c.flat) h += '<div class="muted">No flat number in the message.' + (hist.length ? " " + esc(c.sender || "This sender") + " ordered before as: " + pickBtns(hist) : " Ask the customer, or type the name above.") + '</div>';
+  else if (sug.length > 1) h += '<div class="muted">Saved names: ' + pickBtns(sug) + '</div>';
+  h += '<div class="muted">' + (c.same_day ? "Open order for this name today: " + esc(c.same_day) + " (lines get added to it)" : "Makes a new order") + (c.recent && c.recent.length ? " · Orders in the last 3 days: " + c.recent.map(esc).join(", ") : "") + '</div>';
+  h += '<div class="ocgrid"><div class="raw">' + (c.raw || []).map(esc).join("<hr>") + '</div><div><table class="ol">';
+  h += '<tr><th></th><th>Item</th><th>Qty</th><th>Description</th></tr>';
+  c.lines.forEach(function (l, j) {
+    var off = l.include ? "" : " off";
+    h += '<tr data-l="' + j + '" class="li' + off + '"><td><input type="checkbox" data-f="inc"' + (l.include ? " checked" : "") + '></td>';
+    h += '<td><input data-f="item" list="catList" value="' + esc(l.item || "") + '" placeholder="Pick an item"></td>';
+    h += '<td class="nw"><input class="q" data-f="qty" type="number" step="any" min="0" value="' + (l.qty == null ? "" : esc(l.qty)) + '"> <span class="u">' + esc(noUnit(l.item)) + '</span></td>';
+    h += '<td><input data-f="desc" value="' + esc(l.desc || "") + '"></td></tr>';
+    var fl = (l.flags || []).slice(), oc = noCat(l.item);
+    if (oc && oc.oos && fl.indexOf("out of stock") < 0) fl.push("out of stock");
+    var opts = (l.options || []).filter(function (o) { return o !== l.item; });
+    if (l.text || fl.length || opts.length) {
+      h += '<tr class="lf' + off + '"><td></td><td colspan="3">' + (l.text ? 'Read from "' + esc(l.text) + '"' + (l.from === "listener" ? " (listener)" : "") : "");
+      h += fl.map(function (f) { return ' <span class="flag ' + (!blocking(f) && f.indexOf("not in catalog") !== 0 ? "f-m" : l.ok ? "f-g" : "f-a") + '">' + esc(f) + '</span>'; }).join("");
+      if (opts.length) h += ' Other types: ' + opts.map(function (o) { return '<button class="mini" data-a="opt" data-l="' + j + '" data-n="' + esc(o) + '">' + esc(o) + '</button>'; }).join("");
+      if (!l.ok && fl.some(blocking)) h += ' <button class="mini" data-a="okline" data-l="' + j + '">Checked, OK</button>';
+      h += '</td></tr>';
+    }
+  });
+  h += '</table><button class="mini" data-a="addline">Add a line</button></div></div>';
+  h += '<div class="bar" style="margin-top:8px"><label class="muted">Deliver by <input type="time" data-f="by" value="' + esc((c.deliver_by || "").slice(0, 5)) + '"></label><label class="muted">Not before <input type="time" data-f="after" value="' + esc((c.deliver_after || "").slice(0, 5)) + '"></label></div>';
+  h += '<div class="muted" id="why_' + i + '" style="margin-top:6px"></div>';
+  h += '<div class="acts" style="margin-top:8px"><button class="p" data-a="push">Push order</button>' + (c.source === "dm" ? '<button data-a="drop">Remove</button>' : '<button data-a="skip">Not an order</button>') + '</div></div>';
+  return h;
+}
+function rerenderCard(i) {
+  var el = document.querySelector('#newList [data-c="' + i + '"]'); if (!el) return;
+  var tmp = document.createElement("div"); tmp.innerHTML = cardHtml(NO.d.cards[i], i);
+  el.parentNode.replaceChild(tmp.firstChild, el); noSummary();
+}
+function noEdit(e) {
+  var t = e.target, f = t.getAttribute("data-f"); if (!f || !NO.d) return;
+  var ce = t.closest("[data-c]"); if (!ce) return;
+  var i = ce.getAttribute("data-c"), c = NO.d.cards[+i]; if (!c) return;
+  c.touched = true;
+  if (f === "name") { c.name = t.value; if (e.type === "input") nameLookup(t, i); }
+  else if (f === "by") c.deliver_by = t.value || null;
+  else if (f === "after") c.deliver_after = t.value || null;
+  else {
+    var tr = t.closest("[data-l]"), l = c.lines[+tr.getAttribute("data-l")];
+    if (f === "inc") {
+      l.include = t.checked; tr.classList.toggle("off", !l.include);
+      var nx = tr.nextElementSibling; if (nx && nx.classList.contains("lf")) nx.classList.toggle("off", !l.include);
+    } else if (f === "item") { l.item = noFix(t.value.trim()) || null; l.ok = true; tr.querySelector(".u").textContent = noUnit(l.item); }
+    else if (f === "qty") { l.qty = t.value === "" ? null : Number(t.value); l.ok = true; }
+    else if (f === "desc") l.desc = t.value;
+  }
+  noSummary();
+}
+function nameLookup(input, i) {
+  clearTimeout(NO.nameT);
+  var q = input.value.trim(); if (q.length < 3) return;
+  NO.nameT = setTimeout(function () {
+    api({ action: "orders_customers", q: q }).then(function (j) {
+      var dl = $(input.getAttribute("list")); if (!dl) return;
+      var c = NO.d && NO.d.cards[+i], seen = {};
+      var base = c ? (c.suggestions || []).map(function (s) { return s.name; }).concat(c.sender_history || []) : [];
+      dl.innerHTML = base.concat(j.names || []).filter(function (n) { if (seen[n]) return false; seen[n] = 1; return true; })
+        .map(function (n) { return '<option value="' + esc(n) + '">'; }).join("");
+    }).catch(function () {});
+  }, 350);
+}
+function cardPayload(c) {
+  return { name: (c.name || "").trim(), deliver_by: c.deliver_by || null, deliver_after: c.deliver_after || null, source: c.source, group: c.group, raw: c.raw, row_ids: c.row_ids,
+    lines: c.lines.filter(function (l) { return l.include && l.item; }).map(function (l) { return { item: noFix(l.item), qty: Number(l.qty), desc: l.desc || "", include: true }; }) };
+}
+function lineList(c) {
+  return c.lines.filter(function (l) { return l.include; }).map(function (l) { return "• " + noFix(l.item) + " " + l.qty + " " + noUnit(l.item) + (l.desc ? " (" + l.desc + ")" : ""); }).join("\n");
+}
+function logPush(c, j) {
+  NO.d.log.unshift({ at: new Date().toISOString(), by_name: S.who || (S.key ? "Owner" : "Panel"), action: "push", sales_order_id: j.sales_order_id, customer_name: j.customer_name, lines: cardPayload(c).lines, note: j["new"] ? "new order" : "added to open order" });
+}
+function pushCard(i, b) {
+  var c = NO.d.cards[i], hard = hardIssues(c);
+  if (hard.length) { alert("Fix this first: " + hard.join(", ")); return; }
+  var soft = cardIssues(c).filter(function (x) { return hard.indexOf(x) < 0; });
+  var date = $("ndate").value;
+  if (!date) { alert("Pick a delivery date first."); return; }
+  if (!confirm("Push this order for " + c.name + ", delivery " + date + "?\n\n" + lineList(c) + (soft.length ? "\n\nNot checked yet: " + soft.join(", ") : "") + (c.source === "group" ? "\n\nIts WhatsApp rows will be cleared from this list." : ""))) return;
+  b.disabled = true; b.textContent = "Pushing…";
+  api({ action: "orders_push", date: date, card: cardPayload(c) }).then(function (j) {
+    logPush(c, j);
+    NO.d.cards.splice(NO.d.cards.indexOf(c), 1);
+    renderNew();
+    $("nmsg").textContent = "Pushed " + j.customer_name + " to " + j.sales_order_id + (j["new"] ? " (new order)" : " (added to the open order)") + ".";
+  }).catch(function (e) { alert("Push failed: " + e.message); b.disabled = false; b.textContent = "Push order"; });
+}
+function pushAll() {
+  if (!NO.d) return;
+  var date = $("ndate").value;
+  if (!date) { alert("Pick a delivery date first."); return; }
+  var list = NO.d.cards.filter(function (c) { return !cardIssues(c).length; });
+  if (!list.length) return;
+  if (!confirm("Push " + list.length + " ready order" + (list.length > 1 ? "s" : "") + " for delivery " + date + "?\n\n" + list.map(function (c) { return c.name + ": " + c.lines.filter(function (l) { return l.include; }).length + " line(s)"; }).join("\n"))) return;
+  var b = $("npushall"); b.disabled = true; b.textContent = "Pushing…";
+  var done = [], fails = [];
+  list.reduce(function (p, c) {
+    return p.then(function () {
+      return api({ action: "orders_push", date: date, card: cardPayload(c) }).then(function (j) {
+        done.push(j); logPush(c, j); NO.d.cards.splice(NO.d.cards.indexOf(c), 1);
+      }).catch(function (e) { fails.push(c.name + ": " + e.message); });
+    });
+  }, Promise.resolve()).then(function () {
+    renderNew();
+    $("nmsg").textContent = "Pushed " + done.length + " order" + (done.length === 1 ? "" : "s") + (done.length ? ": " + done.map(function (j) { return j.sales_order_id; }).join(", ") : "") + ".";
+    if (fails.length) alert("These didn't go in:\n" + fails.join("\n"));
+  });
+}
+function skipCard(i, b) {
+  var c = NO.d.cards[i];
+  var why = prompt("Clear this from the list without pushing? Reason:", "not an order"); if (why === null) return;
+  b.disabled = true;
+  api({ action: "orders_skip", row_ids: c.row_ids, reason: why || "not an order", name: c.name || c.sender || c.group }).then(function () {
+    NO.d.log.unshift({ at: new Date().toISOString(), by_name: S.who || (S.key ? "Owner" : "Panel"), action: "skip", customer_name: c.name || c.sender || c.group, note: why || "not an order" });
+    NO.d.cards.splice(NO.d.cards.indexOf(c), 1); renderNew();
+  }).catch(function (e) { alert("Could not clear: " + e.message); b.disabled = false; });
+}
+function renderLog() {
+  var L = (NO.d && NO.d.log) || [];
+  $("nlog").innerHTML = L.length ? '<table><tr><th>Time</th><th>By</th><th>What</th><th>Customer</th><th>Order</th><th>Lines</th></tr>' + L.map(function (r) {
+    var ls = Array.isArray(r.lines) ? r.lines.map(function (l) { return l.item + " " + l.qty; }).join(", ") : "";
+    return '<tr><td class="nw">' + esc(istTime(r.at)) + '</td><td>' + esc(r.by_name || "") + '</td><td>' + (r.action === "push" ? "Pushed" + (r.note ? " (" + esc(r.note) + ")" : "") : "Cleared: " + esc(r.note || "")) + '</td><td>' + esc(r.customer_name || "") + '</td><td>' + esc(r.sales_order_id || "") + '</td><td>' + esc(ls) + '</td></tr>';
+  }).join("") + '</table>' : '<div class="muted">Nothing pushed or cleared in the last 24 hours.</div>';
+}
+$("newList").addEventListener("input", noEdit);
+$("newList").addEventListener("change", noEdit);
+$("newList").addEventListener("click", function (e) {
+  var b = e.target.closest("button[data-a]"); if (!b) return;
+  var ce = b.closest("[data-c]"); if (!ce) return;
+  var i = +ce.getAttribute("data-c"), c = NO.d.cards[i], a = b.getAttribute("data-a");
+  if (a === "pick") { c.name = b.getAttribute("data-n"); c.touched = true; ce.querySelector(".ocname").value = c.name; noSummary(); }
+  else if (a === "okline") { c.lines[+b.getAttribute("data-l")].ok = true; c.touched = true; rerenderCard(i); }
+  else if (a === "opt") { var l = c.lines[+b.getAttribute("data-l")]; l.item = b.getAttribute("data-n"); l.ok = true; c.touched = true; rerenderCard(i); }
+  else if (a === "addline") { c.lines.push({ item: null, qty: null, desc: "", text: "", flags: [], include: true, ok: true, from: "text" }); c.touched = true; rerenderCard(i); }
+  else if (a === "push") pushCard(i, b);
+  else if (a === "skip") skipCard(i, b);
+  else if (a === "drop") { if (confirm("Remove this pasted DM? Nothing has been saved.")) { NO.d.cards.splice(i, 1); renderNew(); } }
+});
+$("nrefresh").onclick = loadNew;
+$("npushall").onclick = pushAll;
+$("ndate").onchange = function () { NO.dateSet = true; };
+$("dmName").oninput = function () { nameLookup(this, "dm"); };
+$("dmRead").onclick = function () {
+  var t = $("dmText").value.trim(), b = this;
+  if (!t) { alert("Paste the DM text first."); return; }
+  if (!NO.d) { alert("Wait for the list to load, then try again."); return; }
+  b.disabled = true; b.textContent = "Reading…";
+  api({ action: "orders_parse", text: t, name: $("dmName").value.trim() }).then(function (j) {
+    if (j.not_an_order) alert("I couldn't find any items in that text. The card is added so you can type the lines in, or press Remove.");
+    j.card.touched = true;
+    NO.d.cards.unshift(j.card);
+    $("dmText").value = ""; $("dmName").value = "";
+    renderNew(); window.scrollTo(0, $("newList").offsetTop - 160);
+  }).catch(function (e) { alert("Could not read it: " + e.message); })
+    .then(function () { b.disabled = false; b.textContent = "Read order"; });
+};
+
 $("go").onclick = login;
 $("pin").onkeydown = function (e) { if (e.key === "Enter") login(); };
 $("refresh").onclick = refresh;

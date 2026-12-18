@@ -156,8 +156,8 @@ async function whoIs(s: DB, req: Request, body: any, settings: any): Promise<'sy
 }
 
 // ── orders lookup ───────────────────────────────────────────────────────
-type Ord = { sales_order_id: string; customer_name: string; phone: string | null; zoho_invoice_id: string | null; invoice_number: string | null; invoice_date: string | null; amount_paid: number | null; invoice_total: number | null; balance_due: number | null; razorpay_link_id: string | null; razorpay_url: string | null; qr_code_id: string | null; status: string | null };
-const ORD_COLS = 'sales_order_id,customer_name,phone,zoho_invoice_id,invoice_number,invoice_date,amount_paid,invoice_total,balance_due,razorpay_link_id,razorpay_url,qr_code_id,status';
+type Ord = { sales_order_id: string; customer_name: string; phone: string | null; zoho_invoice_id: string | null; invoice_number: string | null; invoice_date: string | null; amount_paid: number | null; invoice_total: number | null; balance_due: number | null; razorpay_link_id: string | null; razorpay_url: string | null; qr_code_id: string | null; status: string | null; delivery_status: string | null };
+const ORD_COLS = 'sales_order_id,customer_name,phone,zoho_invoice_id,invoice_number,invoice_date,amount_paid,invoice_total,balance_due,razorpay_link_id,razorpay_url,qr_code_id,status,delivery_status';
 
 async function ordersBy(s: DB, col: string, vals: string[]): Promise<Ord[]> {
   const out: Ord[] = [];
@@ -331,10 +331,21 @@ const NEW_FROM = '2026-12-18';
 
 // Message for a new invoice's first link (Somya's words, Dec 17 and Dec 18): no amount.
 const NEW_MSG = 'Your order is on its way! kindly view and pay your invoice here (detailed invoice available on thegoodpapaya.com)\n\n{link}';
+// When a new invoice's order isn't marked out for delivery (or we can't tell), the message
+// must not say "on its way" (Somya, Dec 18).
+const NOT_OFD_MSG = 'Kindly view and pay your invoice here (detailed invoice available on thegoodpapaya.com)\n\n{link}';
+// OFD from the order's delivery_status: true = out for delivery or delivered, false = not
+// dispatched, null = no order or no status.
+function ofdOf(o: Ord | undefined): boolean | null {
+  const d = (o?.delivery_status || '').toLowerCase();
+  if (!d) return null;
+  if (d === 'ofd' || d.includes('deliver')) return true;
+  return false;
+}
 // The item breakdown goes between the opening line and the link (Somya, Dec 18:
 // "customers want invoice breakdown in the reminder message itself").
-function msgFor(settings: any, isNew: boolean, total: number, link: string, breakdown = '') {
-  const tpl: string = isNew ? NEW_MSG : settings.msg_template.replace('{amount}', inr(total));
+function msgFor(settings: any, isNew: boolean, total: number, link: string, breakdown = '', notOfd = false) {
+  const tpl: string = isNew ? (notOfd ? NOT_OFD_MSG : NEW_MSG) : settings.msg_template.replace('{amount}', inr(total));
   if (!breakdown) return tpl.replace('{link}', link);
   const lead = "Here's the payment link:";
   const at = tpl.indexOf(lead);
@@ -419,8 +430,15 @@ async function sentInvoices(s: any) {
   return out;
 }
 // A row gets the "on its way" message when it has today's invoice or a new one not yet sent.
+function isNewInv(i: ZInv, sentInvs: Set<string>, today: string) {
+  return i.date === today || (i.date >= NEW_FROM && !sentInvs.has(i.number));
+}
 function hasNew(invs: ZInv[], sentInvs: Set<string>, today: string) {
-  return invs.some((i) => i.date === today || (i.date >= NEW_FROM && !sentInvs.has(i.number)));
+  return invs.some((i) => isNewInv(i, sentInvs, today));
+}
+// True when any new invoice in the group isn't known to be out for delivery.
+function newNotOfd(invs: ZInv[], sentInvs: Set<string>, today: string, ordOf: (id: string) => Ord | undefined) {
+  return invs.some((i) => isNewInv(i, sentInvs, today) && ofdOf(ordOf(i.id)) !== true);
 }
 
 // ── reminder list ───────────────────────────────────────────────────────
@@ -487,9 +505,11 @@ async function buildList(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>) {
     rows.push({
       key: g.key, customer: g.customer, phone: ph || null, total,
       invoices: g.invoices.map((i) => ({ id: i.id, number: i.number, date: i.date, balance: i.balance, total: i.total, sales_order_id: ordByInv.get(i.id)?.sales_order_id ?? null,
-        is_new: i.date >= NEW_FROM, sent: sentInvs.has(i.number) })),
+        is_new: i.date >= NEW_FROM, sent: sentInvs.has(i.number), ofd: ofdOf(ordByInv.get(i.id)),
+        delivery_status: ordByInv.get(i.id)?.delivery_status ?? null })),
       oldest: g.invoices[0].date, link, unlinked,
-      message: link ? msgFor(settings, hasNew(g.invoices, sentInvs, today), total, link, breakdownText(g.invoices, lines)) : null,
+      message: link ? msgFor(settings, hasNew(g.invoices, sentInvs, today), total, link, breakdownText(g.invoices, lines),
+        newNotOfd(g.invoices, sentInvs, today, (id) => ordByInv.get(id))) : null,
       skip: skipMap.get(g.key) ? { reason: skipMap.get(g.key).reason, by: skipMap.get(g.key).added_by } : null,
       hold: st && st.action === 'hold' ? { note: st.note, by: st.by_name, at: st.at } : null,
       last_sent: sent ? { at: sent.at, by: sent.by_name, amount: sent.amount } : null,
@@ -510,14 +530,16 @@ async function makeLink(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>, key:
   const invs = [...unpaid.values()].filter((i) => keyOf(i.customer) === key && i.balance > 0);
   if (!invs.length) return { error: 'Nothing unpaid for this customer in Zoho now' };
   const total = r2(invs.reduce((t, i) => t + i.balance, 0));
-  const isNew = hasNew(invs, await sentInvoices(s), todayIST());
+  const sentInvs = await sentInvoices(s);
+  const isNew = hasNew(invs, sentInvs, todayIST());
   const ords = await ordersBy(s, 'zoho_invoice_id', invs.map((i) => i.id));
+  const notOfd = newNotOfd(invs, sentInvs, todayIST(), (id) => ords.find((o) => o.zoho_invoice_id === id));
   const ph = ords.map((o) => phone10(o.phone)).find(Boolean);
   if (!ph) return { error: 'No phone on file for this customer' };
   if (ords.length < invs.length) return { error: `Invoices ${invs.filter((i) => !ords.find((o) => o.zoho_invoice_id === i.id)).map((i) => i.number).join(', ')} have no order, so a link can't cover them`, total };
   invs.sort((a, b) => a.date.localeCompare(b.date));
   const bd = breakdownText(invs, await invoiceLines(ctx, invs));
-  if (!ctx.live) return { dry_run: true, total, phone: ph, message: msgFor(settings, isNew, total, '(link is made here once the panel is live)', bd) };
+  if (!ctx.live) return { dry_run: true, total, phone: ph, message: msgFor(settings, isNew, total, '(link is made here once the panel is live)', bd, notOfd) };
 
   // The website finds invoices by the exact phone text on their line items. A phone saved
   // as "+91 83780 97493" (spaces) is missed, so write these invoices' phones as 10 digits.
@@ -556,7 +578,7 @@ async function makeLink(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>, key:
     const extra = (d.sales_order_ids || []).filter((so: string) => !ords.find((o) => o.sales_order_id === so));
     return { error: `The link came out ₹${inr(+d.amount)} but Zoho says ₹${inr(total)} is due, so it isn't shown here.` + (extra.length ? ` The website still counts ${extra.join(', ')} as unpaid; mark those paid first if Zoho shows them paid.` : '') + ' Press Make pay link again after that.', total, link_amount: d.amount };
   }
-  return { link: d.payment_url, total, message: msgFor(settings, isNew, total, d.payment_url, bd) };
+  return { link: d.payment_url, total, message: msgFor(settings, isNew, total, d.payment_url, bd, notOfd) };
 }
 
 // ── apply an unmatched payment by hand (owner) ─────────────────────────
