@@ -5,7 +5,7 @@
 # so attach a Railway volume mounted at /app/auth (Settings → Volumes).
 
 [build]
-builder = "nixpacks"
+builder = "RAILPACK"
 
 [deploy]
 startCommand = "node index.js"
