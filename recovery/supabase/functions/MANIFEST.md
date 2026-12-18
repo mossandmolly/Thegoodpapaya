@@ -148,3 +148,6 @@ Names only (read via Deno.env.get or an env() wrapper). SUPABASE_URL and SUPABAS
 - ZOHO_ORGANIZATION_ID
 - ZOHO_ORG_ID
 - ZOHO_REFRESH_TOKEN
+
+## Added 18 Dec 2026
+- accounts-recon (live version 2, verify_jwt = false): Rohit's accounts panel back end. Copied from `recovery/accounts-panel/supabase/functions/accounts-recon/`. Deploy with `--no-verify-jwt`. That makes 55 live functions; seven need `--no-verify-jwt`.

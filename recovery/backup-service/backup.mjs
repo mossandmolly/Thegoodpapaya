@@ -19,6 +19,8 @@ const PG_DUMP = env('PG_DUMP', 'pg_dump');
 const CONCURRENCY = Number(env('FILE_CONCURRENCY', '6'));
 const SKIP_DB = env('SKIP_DB', 'false') === 'true';
 const SKIP_FILES = env('SKIP_FILES', 'false') === 'true';
+// The restore guide is copied next to the backups each night, so the instructions sit with the data.
+const GUIDE_URL = env('RESTORE_GUIDE_URL', 'https://raw.githubusercontent.com/mossandmolly/thegoodpapaya/claude/disaster-recovery/recovery/RESTORE.md');
 
 const s3 = new AwsClient({
   accessKeyId: must('BACKUP_S3_ACCESS_KEY_ID'),
@@ -150,7 +152,17 @@ async function backupFiles() {
   status.files = { total, copied, copied_bytes: copiedBytes, failed };
 }
 
+async function copyGuide() {
+  const r = await fetch(GUIDE_URL);
+  if (!r.ok) throw new Error(`guide ${r.status}`);
+  const text = await r.text();
+  await s3put('RESTORE.md', text, 'text/markdown; charset=utf-8');
+  status.guide = { bytes: text.length, from: GUIDE_URL };
+}
+
 try {
+  // A missing guide is a warning, not a failed backup: the data is what matters.
+  await copyGuide().catch((e) => { status.warnings = [`guide not copied: ${e.message.slice(0, 200)}`]; });
   if (!SKIP_DB) await backupDatabase().catch((e) => { status.errors.push(`database: ${e.message.slice(0, 500)}`); });
   if (!SKIP_FILES) await backupFiles().catch((e) => { status.errors.push(`files: ${e.message.slice(0, 500)}`); });
 } finally {

@@ -29,3 +29,8 @@ PIN and owner key: Supabase Table Editor > recon_settings.
 ## Run from Supabase SQL
 select private.call_accounts_recon('refresh');  -- then ~30 s later:
 select content::jsonb->'recon' from net._http_response where id = <returned id>;
+
+## Live (18 Dec 2026)
+- recon_settings.live = true: each Refresh now records matched Razorpay payments in Zoho and makes real pay links.
+- Panel online at https://accounts-panel-production.up.railway.app (Railway project WListener, service accounts-panel, id 19703643-5015-45c2-88da-868a2a4ad683). Source: panel/server.ts.
+- First live recon: 511 captured payments checked, 473 already paid in Zoho, 0 new to record, 24 unmatched.
