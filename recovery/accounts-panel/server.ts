@@ -160,6 +160,8 @@ const PAGE = String.raw`<!DOCTYPE html>
   <div class="bar" style="margin-top:8px">
     <span class="tabs bar ages" id="ages">
       <button data-age="0" class="on">All</button>
+      <button data-age="10">Today</button>
+      <button data-age="1">Pending less than 2 days</button>
       <button data-age="2">Pending 2&ndash;4 days</button>
       <button data-age="4">Pending more than 4 days</button>
     </span>
@@ -268,8 +270,9 @@ function sortRows(rows) {
 }
 
 // Age filter (Somya, Dec 18): buckets by invoice date. 2 = pending 2 to 4 days, 4 = pending more than 4 days.
-function inBucket(day, n) { var a = daysAgo(day); return n === 2 ? (a >= 2 && a <= 4) : n === 4 ? a > 4 : true; }
-var AGE_LABEL = { 0: "All unpaid", 2: "Pending 2\u20134 days", 4: "Pending more than 4 days" };
+// 10 = today, 1 = yesterday (less than 2 days), 2 = 2 to 4 days, 4 = more than 4 days. No overlap.
+function inBucket(day, n) { var a = daysAgo(day); return n === 10 ? a <= 0 : n === 1 ? a === 1 : n === 2 ? (a >= 2 && a <= 4) : n === 4 ? a > 4 : true; }
+var AGE_LABEL = { 0: "All unpaid", 10: "Today", 1: "Pending less than 2 days", 2: "Pending 2\u20134 days", 4: "Pending more than 4 days" };
 function oldInv(r, n) { return n ? r.invoices.filter(function (i) { return inBucket(i.date, n); }) : r.invoices; }
 function ageStats(rows, n) {
   var c = 0, ni = 0, amt = 0;
