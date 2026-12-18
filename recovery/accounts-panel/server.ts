@@ -212,13 +212,15 @@ function $(id) { return document.getElementById(id); }
 function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
 function rupee(n) { return "₹" + Number(n).toLocaleString("en-IN", { maximumFractionDigits: 2 }); }
 function istDay(iso) { return new Date(new Date(iso).getTime() + 19800000).toISOString().slice(0, 10); }
+function clock(iso) { return new Date(iso).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "numeric", minute: "2-digit" }); }
+function nameOf(n) { return String(n || "").toLowerCase().replace(/(^|\s)\S/g, function (c) { return c.toUpperCase(); }); }
 function istTime(iso) { var d = new Date(iso); return d.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }); }
 function todayIST() { return istDay(new Date().toISOString()); }
 function daysAgo(day) { return Math.round((Date.parse(todayIST()) - Date.parse(day)) / 86400000); }
 
 function api(body) {
   if (S.key) body.key = S.key; else body.pin = S.pin;
-  body.by = S.who || (S.key ? "Owner" : "Panel");
+  body.by = S.key ? "Somya" : nameOf(S.who) || "Panel"; // owner key is always Somya; the shared PIN needs a typed name
   return fetch(API, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
     .then(function (r) { return r.json().then(function (j) { if (!r.ok) { var e = new Error(j.error || ("Error " + r.status)); e.status = r.status; throw e; } return j; }); });
 }
@@ -226,6 +228,7 @@ function api(body) {
 function login() {
   S.pin = $("pin").value.trim() || S.pin; S.who = $("who").value.trim() || S.who;
   $("lerr").textContent = "";
+  if (!S.key && !S.who) { $("login").classList.remove("hide"); $("app").classList.add("hide"); $("lerr").textContent = "Type your name, so the panel can show who sent each reminder."; return; }
   api({ action: "login" }).then(function (j) {
     S.role = j.role; S.live = j.live;
     if (!S.key) localStorage.setItem("gpa_pin", S.pin);
@@ -328,7 +331,7 @@ function render() {
   vis.forEach(function (r) {
     var s = state(r), age = daysAgo(r.oldest), k = esc(r.key), marks = "", c = tint(r);
     if (c === "y") marks += '<span class="dot f-y">new: send link</span>';
-    if (c === "b") marks += '<span class="dot f-b">reminder sent</span>';
+    if (c === "b") marks += '<span class="dot f-b">Reminder sent · ' + esc(nameOf(r.last_sent.by)) + " · " + esc(clock(r.last_sent.at)) + "</span>";
     if (s === "open" && needsOfdCheck(r)) marks += '<span class="dot f-r"><b>check OFD</b></span>';
     if (r.maybe_paid.length) marks += '<span class="dot f-a">may have paid</span>';
     if (s === "hold") marks += '<span class="dot f-a">held</span>';
@@ -393,10 +396,10 @@ function card(r, s) {
   var age = daysAgo(r.oldest);
   flags += '<span class="flag f-m">' + age + (age === 1 ? " day" : " days") + " old</span>";
   r.maybe_paid.forEach(function (p) { flags += '<span class="flag f-a">May have paid: ' + rupee(p.amount) + " on " + esc(istTime(p.paid_at)) + (p.vpa ? " from " + esc(p.vpa) : "") + "</span>"; });
-  if (r.hold) flags += '<span class="flag f-a">Held by ' + esc(r.hold.by) + (r.hold.note ? ": " + esc(r.hold.note) : "") + "</span>";
+  if (r.hold) flags += '<span class="flag f-a">Held by ' + esc(nameOf(r.hold.by)) + (r.hold.note ? ": " + esc(r.hold.note) : "") + "</span>";
   if (s === "open" && newUnsent(r)) flags += '<span class="flag f-y">New invoice: send the first link, then Mark sent</span>';
-  if (r.last_sent) flags += sentToday(r) ? '<span class="flag f-b">Reminder sent ' + esc(istTime(r.last_sent.at)) + " by " + esc(r.last_sent.by) + "</span>"
-    : '<span class="flag f-m">Last sent ' + esc(istTime(r.last_sent.at)) + " by " + esc(r.last_sent.by) + "</span>";
+  if (r.last_sent) flags += sentToday(r) ? '<span class="flag f-b">Reminder sent · ' + esc(nameOf(r.last_sent.by)) + " · " + esc(clock(r.last_sent.at)) + "</span>"
+    : '<span class="flag f-m">Last sent · ' + esc(nameOf(r.last_sent.by)) + " · " + esc(istTime(r.last_sent.at)) + "</span>";
   if (r.skip) flags += '<span class="flag f-m">Don\'t remind' + (r.skip.reason ? ": " + esc(r.skip.reason) : "") + "</span>";
   if (r.unlinked.length) flags += '<span class="flag f-r">No order for ' + esc(r.unlinked.join(", ")) + ": send by hand</span>";
   if (!r.phone) flags += '<span class="flag f-r">No phone on file</span>';
@@ -447,7 +450,7 @@ function logMark(r, mark, note) {
   return api({ action: "mark", mark: mark, customer_key: r.key, customer: r.customer, amount: r.total, invoice_numbers: r.invoices.map(function (i) { return i.number; }), note: note || "" });
 }
 function localLog(r, mark, note) {
-  var now = new Date().toISOString(), by = S.who || "Panel";
+  var now = new Date().toISOString(), by = S.key ? "Somya" : (S.who || "Panel");
   if (mark === "sent") { r.last_sent = { at: now, by: by, amount: r.total }; r.hold = null; r.invoices.forEach(function (i) { i.sent = true; }); }
   if (mark === "hold") r.hold = { note: note, by: by, at: now };
   if (mark === "unhold") r.hold = null;
@@ -758,7 +761,7 @@ function lineList(c) {
   return c.lines.filter(function (l) { return l.include; }).map(function (l) { return "• " + noFix(l.item) + " " + l.qty + " " + noUnit(l.item) + (l.desc ? " (" + l.desc + ")" : ""); }).join("\n");
 }
 function logPush(c, j) {
-  NO.d.log.unshift({ at: new Date().toISOString(), by_name: S.who || (S.key ? "Owner" : "Panel"), action: "push", sales_order_id: j.sales_order_id, customer_name: j.customer_name, lines: cardPayload(c).lines, note: j["new"] ? "new order" : "added to open order" });
+  NO.d.log.unshift({ at: new Date().toISOString(), by_name: S.key ? "Somya" : nameOf(S.who), action: "push", sales_order_id: j.sales_order_id, customer_name: j.customer_name, lines: cardPayload(c).lines, note: j["new"] ? "new order" : "added to open order" });
 }
 function pushCard(i, b) {
   var c = NO.d.cards[i], hard = hardIssues(c);
@@ -801,7 +804,7 @@ function skipCard(i, b) {
   var why = prompt("Clear this from the list without pushing? Reason:", "not an order"); if (why === null) return;
   b.disabled = true;
   api({ action: "orders_skip", row_ids: c.row_ids, reason: why || "not an order", name: c.name || c.sender || c.group }).then(function () {
-    NO.d.log.unshift({ at: new Date().toISOString(), by_name: S.who || (S.key ? "Owner" : "Panel"), action: "skip", customer_name: c.name || c.sender || c.group, note: why || "not an order" });
+    NO.d.log.unshift({ at: new Date().toISOString(), by_name: S.key ? "Somya" : nameOf(S.who), action: "skip", customer_name: c.name || c.sender || c.group, note: why || "not an order" });
     NO.d.cards.splice(NO.d.cards.indexOf(c), 1); renderNew();
   }).catch(function (e) { alert("Could not clear: " + e.message); b.disabled = false; });
 }
@@ -809,7 +812,7 @@ function renderLog() {
   var L = (NO.d && NO.d.log) || [];
   $("nlog").innerHTML = L.length ? '<table><tr><th>Time</th><th>By</th><th>What</th><th>Customer</th><th>Order</th><th>Lines</th></tr>' + L.map(function (r) {
     var ls = Array.isArray(r.lines) ? r.lines.map(function (l) { return l.item + " " + l.qty; }).join(", ") : "";
-    return '<tr><td class="nw">' + esc(istTime(r.at)) + '</td><td>' + esc(r.by_name || "") + '</td><td>' + (r.action === "push" ? "Pushed" + (r.note ? " (" + esc(r.note) + ")" : "") : "Cleared: " + esc(r.note || "")) + '</td><td>' + esc(r.customer_name || "") + '</td><td>' + esc(r.sales_order_id || "") + '</td><td>' + esc(ls) + '</td></tr>';
+    return '<tr><td class="nw">' + esc(istTime(r.at)) + '</td><td>' + esc(nameOf(r.by_name)) + '</td><td>' + (r.action === "push" ? "Pushed" + (r.note ? " (" + esc(r.note) + ")" : "") : "Cleared: " + esc(r.note || "")) + '</td><td>' + esc(r.customer_name || "") + '</td><td>' + esc(r.sales_order_id || "") + '</td><td>' + esc(ls) + '</td></tr>';
   }).join("") + '</table>' : '<div class="muted">Nothing pushed or cleared in the last 24 hours.</div>';
 }
 $("newList").addEventListener("input", noEdit);
