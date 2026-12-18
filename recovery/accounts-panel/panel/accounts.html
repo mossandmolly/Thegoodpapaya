@@ -30,7 +30,10 @@
   #list .num { text-align:right; white-space:nowrap; }
   #list tr.row { cursor:pointer; }
   #list tr.row:hover { background:#f3f3f0; }
-  #list tr.sel, #list tr.sel:hover { background:#e3f4e8; }
+  #list tr.sel, #list tr.sel:hover { background:#ececea; }
+  #list tr.cy, #list tr.cy:hover { background:#fff3c4; }
+  #list tr.cb, #list tr.cb:hover { background:#dde9fb; }
+  #list tr.sel td:first-child { box-shadow:inset 4px 0 0 #222; }
   #list .nm { font-weight:600; }
   .dot { display:inline-block; font-size:11px; border-radius:5px; padding:0 5px; margin:2px 3px 0 0; }
   #detail { position:sticky; overflow:auto; }
@@ -54,7 +57,7 @@
   .mp select, .mp input { font-size:13px; padding:4px; margin:4px 4px 4px 0; }
   .mp input { width:60%; }
   .flag { display:inline-block; font-size:12px; border-radius:6px; padding:2px 6px; margin:4px 4px 0 0; }
-  .f-a { background:#fff1d6; color:#7a4b00; } .f-g { background:#e3f4e8; color:#145c2b; } .f-r { background:#fde7e5; color:#8a1c14; } .f-m { background:#eee; color:#444; }
+  .f-a { background:#fff1d6; color:#7a4b00; } .f-g { background:#e3f4e8; color:#145c2b; } .f-r { background:#fde7e5; color:#8a1c14; } .f-m { background:#eee; color:#444; } .f-y { background:#fff3c4; color:#6b5200; } .f-b { background:#dde9fb; color:#1a3f7a; }
   textarea.msg { width:100%; min-height:74px; margin:6px 0; background:#fafafa; resize:vertical; }
   .acts { display:flex; gap:6px; flex-wrap:wrap; }
   #login { max-width:340px; margin:60px auto; background:#fff; border:1px solid var(--b); border-radius:12px; padding:18px; }
@@ -98,7 +101,7 @@
       <button id="rnext" title="Next day">&gt;</button>
       <button class="p" id="rgo">Show</button>
       <button id="rtoday">Today</button>
-      <label class="muted"><input type="checkbox" id="rall"> Include payments not recorded</label>
+      <label class="muted">Show <select id="rtype"><option value="all">All payments</option><option value="site">Pay link (website)</option><option value="recon">Auto recon</option><option value="hand">Manual update</option><option value="none">Not matched</option></select></label>
     </div>
     <div class="bar" style="margin-top:8px"><input id="rq" placeholder="Search name or invoice" style="flex:1;min-width:140px"></div>
     <div class="muted" id="rsum" style="margin-top:6px"></div>
@@ -112,11 +115,9 @@
   <div id="stale" class="warn hide">The list is more than 30 minutes old. Press Refresh before you send, so anyone who paid drops off.</div>
   <div class="bar" style="margin-top:8px">
     <span class="tabs bar" id="tabs">
-      <button data-t="send" class="on">To send</button>
+      <button data-t="open" class="on">Unpaid</button>
       <button data-t="hold">Held</button>
-      <button data-t="sent">Sent today</button>
       <button data-t="skip">Don't remind</button>
-      <button data-t="all">All</button>
     </span>
     <input id="q" placeholder="Search name or invoice" style="flex:1;min-width:140px">
   </div>
@@ -141,7 +142,7 @@
 
 <script>
 var API = "https://fykqprogzqcfzrgwlrem.supabase.co/functions/v1/accounts-recon";
-var S = { sort: JSON.parse(localStorage.getItem("gpa_sort") || "null") || { k: "old", d: 1 }, sel: null, selIdx: 0, vis: [], pin: localStorage.getItem("gpa_pin") || "", key: "", who: localStorage.getItem("gpa_who") || "", role: "", live: false, data: null, at: 0, tab: "send", msgs: {}, mp: {}, view: "rem", rec: null, rsort: JSON.parse(localStorage.getItem("gpa_rsort") || "null") || { k: "time", d: -1 } };
+var S = { sort: JSON.parse(localStorage.getItem("gpa_sort") || "null") || { k: "old", d: 1 }, sel: null, selIdx: 0, vis: [], pin: localStorage.getItem("gpa_pin") || "", key: "", who: localStorage.getItem("gpa_who") || "", role: "", live: false, data: null, at: 0, tab: "open", msgs: {}, mp: {}, view: "rem", rec: null, rsort: JSON.parse(localStorage.getItem("gpa_rsort") || "null") || { k: "time", d: -1 } };
 var qs = new URLSearchParams(location.search);
 if (qs.get("key")) { S.key = qs.get("key"); history.replaceState(null, "", location.pathname); }
 function $(id) { return document.getElementById(id); }
@@ -192,9 +193,13 @@ function refresh() {
 function state(r) {
   if (r.skip) return "skip";
   if (r.hold) return "hold";
-  if (r.last_sent && istDay(r.last_sent.at) === todayIST()) return "sent";
-  return "send";
+  return "open";
 }
+// Yellow: a new invoice whose first link hasn't been marked sent (stays across days).
+function newUnsent(r) { return r.invoices.some(function (i) { return i.is_new && !i.sent; }); }
+// Blue: a reminder was marked sent today (IST); gone the next day.
+function sentToday(r) { return !!(r.last_sent && istDay(r.last_sent.at) === todayIST()); }
+function tint(r) { return state(r) !== "open" ? "" : newUnsent(r) ? "y" : sentToday(r) ? "b" : ""; }
 
 function sortRows(rows) {
   var k = S.sort.k, d = S.sort.d;
@@ -213,16 +218,17 @@ function dm(day) { return day.slice(8, 10) + "/" + day.slice(5, 7); }
 function render() {
   var d = S.data; if (!d) return;
   var q = $("q").value.trim().toLowerCase();
-  var counts = { send: 0, hold: 0, sent: 0, skip: 0, all: d.rows.length }, amt = { send: 0 };
-  d.rows.forEach(function (r) { var s = state(r); counts[s]++; if (s === "send") amt.send += r.total; });
+  var counts = { open: 0, hold: 0, skip: 0 }, amt = { open: 0 }, ninv = 0, ny = 0, nb = 0;
+  d.rows.forEach(function (r) { var s = state(r); counts[s]++; if (s === "open") { amt.open += r.total; ninv += r.invoices.length; var c = tint(r); if (c === "y") ny++; if (c === "b") nb++; } });
   Array.prototype.forEach.call($("tabs").children, function (b) {
     var t = b.getAttribute("data-t"); b.classList.toggle("on", t === S.tab);
     b.textContent = b.textContent.replace(/ \(\d+\)$/, "") + " (" + counts[t] + ")";
   });
-  $("sum").textContent = counts.send + " to send, " + rupee(Math.round(amt.send)) + " due.";
+  $("sum").textContent = counts.open + (counts.open === 1 ? " customer · " : " customers · ") + ninv + (ninv === 1 ? " invoice · " : " invoices · ") + rupee(Math.round(amt.open)) + " due. " +
+    ny + " new to send (yellow), " + nb + " reminder" + (nb === 1 ? "" : "s") + " sent today (blue). Tab counts are customers.";
   var vis = sortRows(d.rows.filter(function (r) {
     var s = state(r);
-    if (S.tab !== "all" && s !== S.tab) return false;
+    if (s !== S.tab) return false;
     if (q && (r.customer + " " + r.invoices.map(function (i) { return i.number; }).join(" ")).toLowerCase().indexOf(q) < 0) return false;
     return true;
   }));
@@ -236,13 +242,14 @@ function render() {
   }
   var html = "<tr>" + th("name", "Customer") + th("old", "Oldest") + th("amt", "Due", "num") + "</tr>";
   vis.forEach(function (r) {
-    var s = state(r), age = daysAgo(r.oldest), k = esc(r.key), marks = "";
+    var s = state(r), age = daysAgo(r.oldest), k = esc(r.key), marks = "", c = tint(r);
+    if (c === "y") marks += '<span class="dot f-y">new: send link</span>';
+    if (c === "b") marks += '<span class="dot f-b">reminder sent</span>';
     if (r.maybe_paid.length) marks += '<span class="dot f-a">may have paid</span>';
     if (s === "hold") marks += '<span class="dot f-a">held</span>';
-    if (s === "sent") marks += '<span class="dot f-g">sent</span>';
     if (s === "skip") marks += '<span class="dot f-m">don\'t remind</span>';
     if (!r.phone) marks += '<span class="dot f-r">no phone</span>';
-    html += '<tr class="row' + (r.key === S.sel ? " sel" : "") + '" data-row="' + k + '"><td><div class="nm">' + esc(r.customer) + "</div>" + marks +
+    html += '<tr class="row' + (r.key === S.sel ? " sel" : "") + (c ? " c" + c : "") + '" data-row="' + k + '"><td><div class="nm">' + esc(r.customer) + "</div>" + marks +
       "</td><td>" + dm(r.oldest) + '<div class="muted">' + age + (age === 1 ? " day" : " days") + '</div></td><td class="num">' + rupee(r.total) +
       (r.invoices.length > 1 ? '<div class="muted">' + r.invoices.length + " invoices</div>" : "") + "</td></tr>";
   });
@@ -296,7 +303,9 @@ function card(r, s) {
   flags += '<span class="flag f-m">' + age + (age === 1 ? " day" : " days") + " old</span>";
   r.maybe_paid.forEach(function (p) { flags += '<span class="flag f-a">May have paid: ' + rupee(p.amount) + " on " + esc(istTime(p.paid_at)) + (p.vpa ? " from " + esc(p.vpa) : "") + "</span>"; });
   if (r.hold) flags += '<span class="flag f-a">Held by ' + esc(r.hold.by) + (r.hold.note ? ": " + esc(r.hold.note) : "") + "</span>";
-  if (r.last_sent) flags += '<span class="flag f-g">Sent ' + esc(istTime(r.last_sent.at)) + " by " + esc(r.last_sent.by) + "</span>";
+  if (s === "open" && newUnsent(r)) flags += '<span class="flag f-y">New invoice: send the first link, then Mark sent</span>';
+  if (r.last_sent) flags += sentToday(r) ? '<span class="flag f-b">Reminder sent ' + esc(istTime(r.last_sent.at)) + " by " + esc(r.last_sent.by) + "</span>"
+    : '<span class="flag f-m">Last sent ' + esc(istTime(r.last_sent.at)) + " by " + esc(r.last_sent.by) + "</span>";
   if (r.skip) flags += '<span class="flag f-m">Don\'t remind' + (r.skip.reason ? ": " + esc(r.skip.reason) : "") + "</span>";
   if (r.unlinked.length) flags += '<span class="flag f-r">No order for ' + esc(r.unlinked.join(", ")) + ": send by hand</span>";
   if (!r.phone) flags += '<span class="flag f-r">No phone on file</span>';
@@ -347,24 +356,28 @@ function logMark(r, mark, note) {
 }
 function localLog(r, mark, note) {
   var now = new Date().toISOString(), by = S.who || "Panel";
-  if (mark === "sent") { r.last_sent = { at: now, by: by, amount: r.total }; r.hold = null; }
+  if (mark === "sent") { r.last_sent = { at: now, by: by, amount: r.total }; r.hold = null; r.invoices.forEach(function (i) { i.sent = true; }); }
   if (mark === "hold") r.hold = { note: note, by: by, at: now };
   if (mark === "unhold") r.hold = null;
 }
 
-var HOW = {
-  applied: ["Recorded by recon", "f-g"], already_paid: ["Already paid in Zoho", "f-g"], resolved: ["Recorded by hand", "f-g"],
-  partly_applied: ["Partly recorded", "f-a"], would_apply: ["Would record (test mode)", "f-a"],
-  no_due: ["QR, nothing due (marked paid earlier)", "f-m"], unmatched: ["Not matched", "f-r"], error: ["Needs a look", "f-r"], marked_paid: ["Marked paid by hand", "f-g"]
-};
 var KIND = { link: "Pay link", bulk: "Pay-all link", qr: "QR", other: "Other", manual: "Marked in panel" };
-var RECORDED = { applied: 1, already_paid: 1, resolved: 1, partly_applied: 1, marked_paid: 1 };
+var RTYPE = { applied: "recon", partly_applied: "recon", would_apply: "recon", already_paid: "site", no_due: "site", marked_paid: "hand", resolved: "hand", unmatched: "none", error: "none" };
+function rtype(p) { return RTYPE[p.outcome] || "none"; }
+// How each payment got recorded, in Somya's words.
+function howLabel(p) {
+  var t = rtype(p), qr = p.kind === "qr", by = p.resolved_by && p.resolved_by !== "owner" ? " by " + p.resolved_by : "";
+  if (t === "site") return p.outcome === "no_due" ? ["QR, nothing was due (paid earlier)", "f-b"] : qr ? ["QR, already paid in Zoho", "f-b"] : ["Pay link (website)", "f-b"];
+  if (t === "recon") return [(p.outcome === "would_apply" ? "Would record (test mode): " : p.outcome === "partly_applied" ? "Partly recorded: " : "") + (qr ? "Auto recon – QR" : (p.kind === "link" || p.kind === "bulk") ? "Auto recon – link" : "Auto recon"), p.outcome === "applied" ? "f-g" : "f-a"];
+  if (t === "hand") return ["Manual update" + by, "f-m"];
+  return [p.outcome === "error" ? "Needs a look" : "Not matched", "f-r"];
+}
 function setView(v) {
   S.view = v;
   Array.prototype.forEach.call($("views").children, function (b) { b.classList.toggle("on", b.getAttribute("data-v") === v); });
   ["recHead", "recMain"].forEach(function (id) { $(id).classList.toggle("hide", v !== "rec"); });
   ["remHead", "remMain"].forEach(function (id) { $(id).classList.toggle("hide", v === "rec"); });
-  if (v === "rec" && !S.rec) loadRec();
+  if (v === "rec" && (!S.rec || (S.rec.to >= todayIST()))) loadRec();
   if (v === "rem") render();
 }
 function loadRec() {
@@ -390,9 +403,9 @@ function stepBtns() { var t = $("rto").value || todayIST(); $("rnext").disabled 
 function recName(p) { return p.customer || (p.vpa ? p.vpa : "Unknown payer"); }
 function renderRec() {
   var j = S.rec; if (!j) return;
-  var q = $("rq").value.trim().toLowerCase(), all = $("rall").checked;
+  var q = $("rq").value.trim().toLowerCase(), want = $("rtype").value;
   var rows = j.rows.filter(function (p) {
-    if (!all && !RECORDED[p.outcome]) return false;
+    if (want !== "all" && rtype(p) !== want) return false;
     if (q && (recName(p) + " " + (p.invoice_numbers || []).join(" ")).toLowerCase().indexOf(q) < 0) return false;
     return true;
   });
@@ -402,28 +415,24 @@ function renderRec() {
       : k === "amt" ? a.amount - b.amount : a.paid_at.localeCompare(b.paid_at);
     return c * d || b.paid_at.localeCompare(a.paid_at);
   });
-  var rec = j.rows.filter(function (p) { return RECORDED[p.outcome]; });
-  var byRecon = rec.filter(function (p) { return p.outcome === "applied" || p.outcome === "partly_applied"; });
-  var notRec = j.rows.filter(function (p) { return p.outcome === "unmatched" || p.outcome === "error"; }).length;
-  var sumAmt = rec.reduce(function (t, p) { return t + Number(p.amount); }, 0);
+  var cnt = { recon: 0, site: 0, hand: 0, none: 0 };
+  j.rows.forEach(function (p) { cnt[rtype(p)]++; });
+  var sumAmt = j.rows.reduce(function (t, p) { return t + Number(p.amount); }, 0);
   var span = j.from === j.to ? (j.from === todayIST() ? "today" : dm(j.from)) : dm(j.from) + " to " + dm(j.to);
-  var byHand = rec.filter(function (p) { return p.outcome === "marked_paid"; }).length;
-  var already = rec.length - byRecon.length - byHand;
-  $("rsum").textContent = rec.length + (rec.length === 1 ? " payment" : " payments") + " recorded " + span + ", " + rupee(Math.round(sumAmt)) + ". " +
-    byRecon.length + " recorded by the recon, " + already + (already === 1 ? " was" : " were") + " already paid in Zoho" + (byHand ? ", " + byHand + " marked paid by hand." : ".") +
-    (notRec ? " " + notRec + " not matched yet (see Reminders)." : "") +
-    (j.checked_up_to ? " Razorpay checked up to " + istTime(j.checked_up_to) + "." : "");
+  $("rsum").textContent = j.rows.length + (j.rows.length === 1 ? " payment" : " payments") + " received " + span + ", " + rupee(Math.round(sumAmt)) + ": " +
+    cnt.site + " pay link (website), " + cnt.recon + " auto recon, " + cnt.hand + " manual update, " + cnt.none + " not matched." +
+    (j.checked_up_to ? " Razorpay checked up to " + istTime(j.checked_up_to) + "; a payment shows about 10 minutes after it is made." : "");
   function th(key, label, cls) {
     var on = S.rsort.k === key;
     return '<th' + (cls ? ' class="' + cls + '"' : "") + '><button data-rsort="' + key + '">' + label + (on ? (S.rsort.d > 0 ? " ▲" : " ▼") : "") + "</button></th>";
   }
-  var html = "<tr>" + th("name", "Customer") + th("time", "Paid") + th("amt", "Amount", "num") + "<th>Invoice</th><th>How</th></tr>";
+  var html = "<tr>" + th("name", "Customer") + th("time", "Paid") + th("amt", "Amount", "num") + "<th>Invoice</th><th>How recorded</th></tr>";
   rows.forEach(function (p) {
-    var h = HOW[p.outcome] || [p.outcome, "f-m"];
+    var h = howLabel(p);
     html += '<tr><td><div class="nm">' + esc(recName(p)) + "</div>" + (p.customer && p.vpa ? '<div class="muted">' + esc(p.vpa) + "</div>" : "") +
       "</td><td>" + esc(istTime(p.paid_at)) + '<div class="muted">' + esc(KIND[p.kind] || p.kind || "") + '</div></td><td class="num">' + rupee(p.amount) +
       "</td><td>" + esc((p.invoice_numbers || []).join(", ") || "") + '</td><td><span class="dot ' + h[1] + '">' + esc(h[0]) + "</span>" +
-      (p.outcome === "applied" || p.outcome === "resolved" || p.outcome === "marked_paid" || p.outcome === "unmatched" || p.outcome === "error" ? '<div class="muted">' + esc(p.note || "") + "</div>" : "") + "</td></tr>";
+      ((p.outcome === "applied" || p.outcome === "resolved" || p.outcome === "marked_paid" || p.outcome === "unmatched" || p.outcome === "error") && p.note ? '<div class="muted">' + esc(p.note || "") + "</div>" : "") + "</td></tr>";
   });
   if (!rows.length) html += '<tr><td colspan="5" class="muted">Nothing here.</td></tr>';
   $("rec").innerHTML = html;
@@ -521,7 +530,7 @@ $("rnext").onclick = function () { stepRec(1); };
 $("rto").onchange = stepBtns;
 $("rtoday").onclick = function () { $("rfrom").value = $("rto").value = todayIST(); loadRec(); };
 $("rq").oninput = renderRec;
-$("rall").onchange = renderRec;
+$("rtype").onchange = renderRec;
 $("who").value = S.who;
 if (S.pin || S.key) login();
 </script>
