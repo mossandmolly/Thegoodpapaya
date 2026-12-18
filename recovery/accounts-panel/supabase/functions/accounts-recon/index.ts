@@ -330,8 +330,82 @@ const NEW_FROM = '2026-12-18';
 
 // Message for a new invoice's first link (Somya's words, Dec 17 and Dec 18): no amount.
 const NEW_MSG = 'Your order is on its way! kindly view and pay your invoice here (detailed invoice available on thegoodpapaya.com)\n\n{link}';
-function msgFor(settings: any, isNew: boolean, total: number, link: string) {
-  return isNew ? NEW_MSG.replace('{link}', link) : settings.msg_template.replace('{amount}', inr(total)).replace('{link}', link);
+// The item breakdown goes between the opening line and the link (Somya, Dec 18:
+// "customers want invoice breakdown in the reminder message itself").
+function msgFor(settings: any, isNew: boolean, total: number, link: string, breakdown = '') {
+  const tpl: string = isNew ? NEW_MSG : settings.msg_template.replace('{amount}', inr(total));
+  if (!breakdown) return tpl.replace('{link}', link);
+  const lead = "Here's the payment link:";
+  const at = tpl.indexOf(lead);
+  if (at > 0 && at < tpl.indexOf('{link}')) return (tpl.slice(0, at).trimEnd() + '\n\n' + breakdown + '\n\n' + tpl.slice(at)).replace('{link}', link);
+  return tpl.replace(/\s*\{link\}/, '\n\n' + breakdown + '\n\n' + link);
+}
+
+// ── invoice breakdown for the message ──────────────────────────────────
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const dayMon = (d: string) => `${+d.slice(8, 10)} ${MON[+d.slice(5, 7) - 1]}`;
+const rs = (n: number) => '₹' + r2(n).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function qtyText(q: number, unit: string) {
+  const n = (x: number, dp: number) => String(+x.toFixed(dp));
+  const u = (unit || '').toLowerCase();
+  if (u === 'kg') return q < 1 ? `${Math.round(q * 1000)} g` : `${n(q, 3)} kg`;
+  if (u === 'box') return `${n(q, 2)} ${q === 1 ? 'box' : 'boxes'}`;
+  if (u === 'pcs' || u === 'pc' || u === 'piece' || u === 'pieces') return `${n(q, 2)} pc${q === 1 ? '' : 's'}`;
+  return u ? `${n(q, 3)} ${u}` : n(q, 3);
+}
+type BLine = { name: string; qty: string; amt: number };
+// Lines per Zoho invoice id. Uses invoice_line_items when they add up to Zoho's total;
+// otherwise reads the invoice from Zoho (discounts, delivery or edits made in Zoho).
+async function invoiceLines(ctx: Ctx, invs: ZInv[], zohoBudget = 10): Promise<Map<string, BLine[]>> {
+  const s = ctx.s, out = new Map<string, BLine[]>();
+  if (!invs.length) return out;
+  const ids = invs.map((i) => i.id);
+  const rows: any[] = [];
+  for (let k = 0; k < ids.length; k += 100) {
+    for (let from = 0; ; from += 1000) {
+      const { data } = await s.from('invoice_line_items').select('zoho_invoice_id,line_number,item_name,final_quantity,item_price').in('zoho_invoice_id', ids.slice(k, k + 100)).order('zoho_invoice_id').order('line_number').range(from, from + 999);
+      rows.push(...(data ?? []));
+      if (!data || data.length < 1000) break;
+    }
+  }
+  const { data: cat } = await s.from('catalog').select('item_name,unit');
+  const unitOf = new Map((cat ?? []).map((c: any) => [String(c.item_name).toLowerCase(), c.unit]));
+  const byInv = new Map<string, any[]>();
+  for (const r of rows) { if (!byInv.has(r.zoho_invoice_id)) byInv.set(r.zoho_invoice_id, []); byInv.get(r.zoho_invoice_id)!.push(r); }
+  for (const inv of invs) {
+    const ls = (byInv.get(inv.id) ?? []).map((r: any) => {
+      const q = +(r.final_quantity ?? 0), amt = r2(q * +(r.item_price ?? 0));
+      return { name: r.item_name, qty: qtyText(q, unitOf.get(String(r.item_name).toLowerCase()) ?? ''), amt };
+    }).filter((l) => l.amt > 0);
+    if (ls.length && Math.abs(ls.reduce((t, l) => t + l.amt, 0) - inv.total) <= 1) { out.set(inv.id, ls); continue; }
+    if (zohoBudget <= 0 || !ctx.token) continue;
+    zohoBudget--;
+    try {
+      const z = await zohoInvoice(ctx.token, inv.id); ctx.zohoCalls++;
+      const zl: BLine[] = (z.line_items ?? []).map((li: any) => ({ name: li.name || li.description || 'Item', qty: qtyText(+(li.quantity ?? 0), li.unit ?? unitOf.get(String(li.name).toLowerCase()) ?? ''), amt: r2(+(li.item_total ?? 0)) })).filter((l: BLine) => l.amt !== 0);
+      if (!zl.length) continue;
+      let sum = r2(zl.reduce((t, l) => t + l.amt, 0));
+      const extra = (name: string, v: number) => { v = r2(v); if (Math.abs(v) >= 0.01) { zl.push({ name, qty: '', amt: v }); sum = r2(sum + v); } };
+      extra('Discount', -Math.abs(+(z.discount_total ?? z.discount_amount ?? 0)));
+      extra('Delivery', +(z.shipping_charge ?? 0));
+      extra(z.adjustment_description || 'Adjustment', +(z.adjustment ?? 0));
+      extra('Adjustment', inv.total - sum);
+      out.set(inv.id, zl);
+    } catch { /* no breakdown for this one; the message still goes out */ }
+  }
+  return out;
+}
+function breakdownText(invs: ZInv[], lines: Map<string, BLine[]>) {
+  if (!invs.length || invs.some((i) => !lines.get(i.id))) return '';
+  const blocks = invs.map((i) => {
+    const out = [`*${i.number} · ${dayMon(i.date)}*`];
+    for (const l of lines.get(i.id)!) out.push(`${l.name}${l.qty ? ' ' + l.qty : ''} · ${l.amt < 0 ? '−' + rs(-l.amt) : rs(l.amt)}`);
+    if (i.balance < i.total - 0.01) out.push(`Total ${rs(i.total)}, paid ${rs(i.total - i.balance)}`, `*Due ${rs(i.balance)}*`);
+    else out.push(`*Total ${rs(i.total)}*`);
+    return out.join('\n');
+  });
+  if (invs.length > 1) blocks.push(`*Total due ${rs(invs.reduce((t, i) => t + i.balance, 0))}*`);
+  return blocks.join('\n\n');
 }
 // Invoice numbers whose first link was marked sent (any "sent" mark that listed them).
 async function sentInvoices(s: any) {
@@ -381,6 +455,8 @@ async function buildList(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>) {
   // Payments we couldn't place: flag rows whose phone or total matches one.
   const { data: open } = await s.from('recon_payments').select('payment_id,paid_at,amount,vpa,note,suggestion').eq('outcome', 'unmatched').gte('paid_at', new Date(Date.now() - 14 * 86400e3).toISOString());
 
+  // Item lines for every invoice (for the breakdown in the message).
+  const lines = await invoiceLines(ctx, invs);
   const rows = [];
   for (const g of groups.values()) {
     g.invoices.sort((a, b) => a.date.localeCompare(b.date));
@@ -409,7 +485,7 @@ async function buildList(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>) {
       invoices: g.invoices.map((i) => ({ id: i.id, number: i.number, date: i.date, balance: i.balance, total: i.total, sales_order_id: ordByInv.get(i.id)?.sales_order_id ?? null,
         is_new: i.date >= NEW_FROM, sent: sentInvs.has(i.number) })),
       oldest: g.invoices[0].date, link, unlinked,
-      message: link ? msgFor(settings, hasNew(g.invoices, sentInvs, today), total, link) : null,
+      message: link ? msgFor(settings, hasNew(g.invoices, sentInvs, today), total, link, breakdownText(g.invoices, lines)) : null,
       skip: skipMap.get(g.key) ? { reason: skipMap.get(g.key).reason, by: skipMap.get(g.key).added_by } : null,
       hold: st && st.action === 'hold' ? { note: st.note, by: st.by_name, at: st.at } : null,
       last_sent: sent ? { at: sent.at, by: sent.by_name, amount: sent.amount } : null,
@@ -435,7 +511,9 @@ async function makeLink(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>, key:
   const ph = ords.map((o) => phone10(o.phone)).find(Boolean);
   if (!ph) return { error: 'No phone on file for this customer' };
   if (ords.length < invs.length) return { error: `Invoices ${invs.filter((i) => !ords.find((o) => o.zoho_invoice_id === i.id)).map((i) => i.number).join(', ')} have no order, so a link can't cover them`, total };
-  if (!ctx.live) return { dry_run: true, total, phone: ph, message: msgFor(settings, isNew, total, '(link is made here once the panel is live)') };
+  invs.sort((a, b) => a.date.localeCompare(b.date));
+  const bd = breakdownText(invs, await invoiceLines(ctx, invs));
+  if (!ctx.live) return { dry_run: true, total, phone: ph, message: msgFor(settings, isNew, total, '(link is made here once the panel is live)', bd) };
 
   // The website finds invoices by the exact phone text on their line items. A phone saved
   // as "+91 83780 97493" (spaces) is missed, so write these invoices' phones as 10 digits.
@@ -474,7 +552,7 @@ async function makeLink(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>, key:
     const extra = (d.sales_order_ids || []).filter((so: string) => !ords.find((o) => o.sales_order_id === so));
     return { error: `The link came out ₹${inr(+d.amount)} but Zoho says ₹${inr(total)} is due, so it isn't shown here.` + (extra.length ? ` The website still counts ${extra.join(', ')} as unpaid; mark those paid first if Zoho shows them paid.` : '') + ' Press Make pay link again after that.', total, link_amount: d.amount };
   }
-  return { link: d.payment_url, total, message: msgFor(settings, isNew, total, d.payment_url) };
+  return { link: d.payment_url, total, message: msgFor(settings, isNew, total, d.payment_url, bd) };
 }
 
 // ── apply an unmatched payment by hand (owner) ─────────────────────────
