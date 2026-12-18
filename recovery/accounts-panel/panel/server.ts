@@ -128,8 +128,8 @@ const PAGE = String.raw`<!DOCTYPE html>
   <div class="bar" style="margin-top:8px">
     <span class="tabs bar ages" id="ages">
       <button data-age="0" class="on">All</button>
-      <button data-age="2">Older than 2 days</button>
-      <button data-age="4">Older than 4 days</button>
+      <button data-age="2">Pending 2&ndash;4 days</button>
+      <button data-age="4">Pending more than 4 days</button>
     </span>
   </div>
   <div class="muted" id="sum" style="margin-top:6px"></div>
@@ -224,8 +224,10 @@ function sortRows(rows) {
   });
 }
 
-// Age filter (Somya, Dec 18): invoices older than N days, by invoice date.
-function oldInv(r, n) { return n ? r.invoices.filter(function (i) { return daysAgo(i.date) > n; }) : r.invoices; }
+// Age filter (Somya, Dec 18): buckets by invoice date. 2 = pending 2 to 4 days, 4 = pending more than 4 days.
+function inBucket(day, n) { var a = daysAgo(day); return n === 2 ? (a >= 2 && a <= 4) : n === 4 ? a > 4 : true; }
+var AGE_LABEL = { 0: "All unpaid", 2: "Pending 2\u20134 days", 4: "Pending more than 4 days" };
+function oldInv(r, n) { return n ? r.invoices.filter(function (i) { return inBucket(i.date, n); }) : r.invoices; }
 function ageStats(rows, n) {
   var c = 0, ni = 0, amt = 0;
   rows.forEach(function (r) { var o = oldInv(r, n); if (o.length) { c++; ni += o.length; o.forEach(function (i) { amt += i.balance; }); } });
@@ -247,7 +249,7 @@ function render() {
   Array.prototype.forEach.call($("ages").children, function (b) {
     var n = +b.getAttribute("data-age"), st = ageStats(openRows, n);
     b.classList.toggle("on", n === S.age);
-    b.innerHTML = (n ? "Older than " + n + " days" : "All unpaid") + "<small>" + st.c + (st.c === 1 ? " customer · " : " customers · ") + st.i + (st.i === 1 ? " invoice · " : " invoices · ") + rupee(Math.round(st.amt)) + "</small>";
+    b.innerHTML = AGE_LABEL[n] + "<small>" + st.c + (st.c === 1 ? " customer · " : " customers · ") + st.i + (st.i === 1 ? " invoice · " : " invoices · ") + rupee(Math.round(st.amt)) + "</small>";
   });
   $("sum").textContent = counts.open + (counts.open === 1 ? " customer · " : " customers · ") + ninv + (ninv === 1 ? " invoice · " : " invoices · ") + rupee(Math.round(amt.open)) + " due. " +
     ny + " new to send (yellow), " + nb + " reminder" + (nb === 1 ? "" : "s") + " sent today (blue). Tab counts are customers.";
@@ -278,7 +280,7 @@ function render() {
     html += '<tr class="row' + (r.key === S.sel ? " sel" : "") + (c ? " c" + c : "") + '" data-row="' + k + '"><td><div class="nm">' + esc(r.customer) + "</div>" + marks +
       "</td><td>" + dm(r.oldest) + '<div class="muted">' + age + (age === 1 ? " day" : " days") + '</div></td><td class="num">' + rupee(r.total) +
       (r.invoices.length > 1 ? '<div class="muted">' + r.invoices.length + " invoices</div>" : "") +
-      (S.age && oldInv(r, S.age).length < r.invoices.length ? '<div class="muted">' + rupee(oldInv(r, S.age).reduce(function (t, i) { return t + i.balance; }, 0)) + " older than " + S.age + " days</div>" : "") + "</td></tr>";
+      (S.age && oldInv(r, S.age).length < r.invoices.length ? '<div class="muted">' + rupee(oldInv(r, S.age).reduce(function (t, i) { return t + i.balance; }, 0)) + " " + AGE_LABEL[S.age].toLowerCase() + "</div>" : "") + "</td></tr>";
   });
   if (!vis.length) html += '<tr><td colspan="3" class="muted">Nothing here.</td></tr>';
   $("list").innerHTML = html;

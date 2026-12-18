@@ -395,16 +395,19 @@ async function invoiceLines(ctx: Ctx, invs: ZInv[], zohoBudget = 10): Promise<Ma
   }
   return out;
 }
+// WhatsApp layout (Somya, Dec 18: "nicely bullet them... so that they can clearly see price for each"):
+// one bullet per item, a bold header and total per invoice, a blank line between invoices.
+const rp = (n: number) => '₹' + r2(n).toLocaleString('en-IN', { minimumFractionDigits: Number.isInteger(r2(n)) ? 0 : 2, maximumFractionDigits: 2 });
 function breakdownText(invs: ZInv[], lines: Map<string, BLine[]>) {
   if (!invs.length || invs.some((i) => !lines.get(i.id))) return '';
   const blocks = invs.map((i) => {
     const out = [`*${i.number} · ${dayMon(i.date)}*`];
-    for (const l of lines.get(i.id)!) out.push(`${l.name}${l.qty ? ' ' + l.qty : ''} · ${l.amt < 0 ? '−' + rs(-l.amt) : rs(l.amt)}`);
-    if (i.balance < i.total - 0.01) out.push(`Total ${rs(i.total)}, paid ${rs(i.total - i.balance)}`, `*Due ${rs(i.balance)}*`);
-    else out.push(`*Total ${rs(i.total)}*`);
+    for (const l of lines.get(i.id)!) out.push(`• ${l.name}${l.qty ? ' · ' + l.qty : ''} · ${l.amt < 0 ? '−' + rp(-l.amt) : rp(l.amt)}`);
+    if (i.balance < i.total - 0.01) out.push(`Invoice total: ${rp(i.total)}, already paid: ${rp(i.total - i.balance)}`, `*Due: ${rp(i.balance)}*`);
+    else out.push(`*Invoice total: ${rp(i.total)}*`);
     return out.join('\n');
   });
-  if (invs.length > 1) blocks.push(`*Total due ${rs(invs.reduce((t, i) => t + i.balance, 0))}*`);
+  if (invs.length > 1) blocks.push(`*Total due: ${rp(invs.reduce((t, i) => t + i.balance, 0))}*`);
   return blocks.join('\n\n');
 }
 // Invoice numbers whose first link was marked sent (any "sent" mark that listed them).
