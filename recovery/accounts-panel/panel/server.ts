@@ -19,6 +19,8 @@ const PAGE = String.raw`<!DOCTYPE html>
   button:disabled { opacity:.5; cursor:default; }
   input, select, textarea { font:inherit; border:1px solid #bbb; border-radius:8px; padding:6px 8px; }
   .tabs button.on { background:#222; color:#fff; border-color:#222; }
+  .ages button { text-align:left; line-height:1.25; }
+  .ages button small { display:block; font-size:11px; opacity:.8; }
   .muted { color:var(--m); font-size:13px; }
   .warn { background:#fff4e0; border:1px solid #f0c27a; color:#6b4200; padding:8px 10px; border-radius:8px; margin:8px 0 0; }
   .dry { background:#eef3ff; border:1px solid #a9bdf5; color:#20306b; padding:8px 10px; border-radius:8px; margin:8px 0 0; }
@@ -123,6 +125,13 @@ const PAGE = String.raw`<!DOCTYPE html>
     </span>
     <input id="q" placeholder="Search name or invoice" style="flex:1;min-width:140px">
   </div>
+  <div class="bar" style="margin-top:8px">
+    <span class="tabs bar ages" id="ages">
+      <button data-age="0" class="on">All</button>
+      <button data-age="2">Older than 2 days</button>
+      <button data-age="4">Older than 4 days</button>
+    </span>
+  </div>
   <div class="muted" id="sum" style="margin-top:6px"></div>
   </div>
 </header>
@@ -144,7 +153,7 @@ const PAGE = String.raw`<!DOCTYPE html>
 
 <script>
 var API = "https://fykqprogzqcfzrgwlrem.supabase.co/functions/v1/accounts-recon";
-var S = { sort: JSON.parse(localStorage.getItem("gpa_sort") || "null") || { k: "old", d: 1 }, sel: null, selIdx: 0, vis: [], pin: localStorage.getItem("gpa_pin") || "", key: "", who: localStorage.getItem("gpa_who") || "", role: "", live: false, data: null, at: 0, tab: "open", msgs: {}, mp: {}, view: "rem", rec: null, rsort: JSON.parse(localStorage.getItem("gpa_rsort") || "null") || { k: "time", d: -1 } };
+var S = { sort: JSON.parse(localStorage.getItem("gpa_sort") || "null") || { k: "old", d: 1 }, sel: null, selIdx: 0, vis: [], pin: localStorage.getItem("gpa_pin") || "", key: "", who: localStorage.getItem("gpa_who") || "", role: "", live: false, data: null, at: 0, tab: "open", age: 0, msgs: {}, mp: {}, view: "rem", rec: null, rsort: JSON.parse(localStorage.getItem("gpa_rsort") || "null") || { k: "time", d: -1 } };
 var qs = new URLSearchParams(location.search);
 if (qs.get("key")) { S.key = qs.get("key"); history.replaceState(null, "", location.pathname); }
 function $(id) { return document.getElementById(id); }
@@ -215,6 +224,14 @@ function sortRows(rows) {
   });
 }
 
+// Age filter (Somya, Dec 18): invoices older than N days, by invoice date.
+function oldInv(r, n) { return n ? r.invoices.filter(function (i) { return daysAgo(i.date) > n; }) : r.invoices; }
+function ageStats(rows, n) {
+  var c = 0, ni = 0, amt = 0;
+  rows.forEach(function (r) { var o = oldInv(r, n); if (o.length) { c++; ni += o.length; o.forEach(function (i) { amt += i.balance; }); } });
+  return { c: c, i: ni, amt: amt };
+}
+
 function dm(day) { return day.slice(8, 10) + "/" + day.slice(5, 7); }
 
 function render() {
@@ -226,11 +243,18 @@ function render() {
     var t = b.getAttribute("data-t"); b.classList.toggle("on", t === S.tab);
     b.textContent = b.textContent.replace(/ \(\d+\)$/, "") + " (" + counts[t] + ")";
   });
+  var openRows = d.rows.filter(function (r) { return state(r) === "open"; });
+  Array.prototype.forEach.call($("ages").children, function (b) {
+    var n = +b.getAttribute("data-age"), st = ageStats(openRows, n);
+    b.classList.toggle("on", n === S.age);
+    b.innerHTML = (n ? "Older than " + n + " days" : "All unpaid") + "<small>" + st.c + (st.c === 1 ? " customer · " : " customers · ") + st.i + (st.i === 1 ? " invoice · " : " invoices · ") + rupee(Math.round(st.amt)) + "</small>";
+  });
   $("sum").textContent = counts.open + (counts.open === 1 ? " customer · " : " customers · ") + ninv + (ninv === 1 ? " invoice · " : " invoices · ") + rupee(Math.round(amt.open)) + " due. " +
     ny + " new to send (yellow), " + nb + " reminder" + (nb === 1 ? "" : "s") + " sent today (blue). Tab counts are customers.";
   var vis = sortRows(d.rows.filter(function (r) {
     var s = state(r);
     if (s !== S.tab) return false;
+    if (S.age && !oldInv(r, S.age).length) return false;
     if (q && (r.customer + " " + r.invoices.map(function (i) { return i.number; }).join(" ")).toLowerCase().indexOf(q) < 0) return false;
     return true;
   }));
@@ -253,7 +277,8 @@ function render() {
     if (!r.phone) marks += '<span class="dot f-r">no phone</span>';
     html += '<tr class="row' + (r.key === S.sel ? " sel" : "") + (c ? " c" + c : "") + '" data-row="' + k + '"><td><div class="nm">' + esc(r.customer) + "</div>" + marks +
       "</td><td>" + dm(r.oldest) + '<div class="muted">' + age + (age === 1 ? " day" : " days") + '</div></td><td class="num">' + rupee(r.total) +
-      (r.invoices.length > 1 ? '<div class="muted">' + r.invoices.length + " invoices</div>" : "") + "</td></tr>";
+      (r.invoices.length > 1 ? '<div class="muted">' + r.invoices.length + " invoices</div>" : "") +
+      (S.age && oldInv(r, S.age).length < r.invoices.length ? '<div class="muted">' + rupee(oldInv(r, S.age).reduce(function (t, i) { return t + i.balance; }, 0)) + " older than " + S.age + " days</div>" : "") + "</td></tr>";
   });
   if (!vis.length) html += '<tr><td colspan="3" class="muted">Nothing here.</td></tr>';
   $("list").innerHTML = html;
@@ -446,6 +471,7 @@ document.addEventListener("click", function (e) {
   var b = e.target.closest("button"); if (!b) return;
   var a = b.getAttribute("data-a"), k = b.getAttribute("data-k"), p = b.getAttribute("data-p");
   if (b.parentNode && b.parentNode.id === "tabs") { S.tab = b.getAttribute("data-t"); S.sel = null; S.selIdx = 0; document.body.classList.remove("open"); render(); return; }
+  if (b.parentNode && b.parentNode.id === "ages") { S.age = +b.getAttribute("data-age"); S.sel = null; S.selIdx = 0; document.body.classList.remove("open"); render(); return; }
   if (b.parentNode && b.parentNode.id === "views") { setView(b.getAttribute("data-v")); return; }
   var rk = b.getAttribute("data-rsort");
   if (rk) { S.rsort = S.rsort.k === rk ? { k: rk, d: -S.rsort.d } : { k: rk, d: rk === "name" ? 1 : -1 }; localStorage.setItem("gpa_rsort", JSON.stringify(S.rsort)); renderRec(); return; }

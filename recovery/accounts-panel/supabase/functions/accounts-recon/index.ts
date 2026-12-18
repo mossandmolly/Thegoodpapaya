@@ -328,6 +328,23 @@ async function recon(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>) {
 // marked sent). Older unpaid invoices are reminders (blue for the day a reminder is sent).
 const NEW_FROM = '2026-12-18';
 
+// Message for a new invoice's first link (Somya's words, Dec 17 and Dec 18): no amount.
+const NEW_MSG = 'Your order is on its way! kindly view and pay your invoice here (detailed invoice available on thegoodpapaya.com)\n\n{link}';
+function msgFor(settings: any, isNew: boolean, total: number, link: string) {
+  return isNew ? NEW_MSG.replace('{link}', link) : settings.msg_template.replace('{amount}', inr(total)).replace('{link}', link);
+}
+// Invoice numbers whose first link was marked sent (any "sent" mark that listed them).
+async function sentInvoices(s: any) {
+  const out = new Set<string>();
+  const { data: sl } = await s.from('reminder_log').select('invoice_numbers').eq('action', 'sent').gte('at', `${NEW_FROM}T00:00:00+05:30`);
+  for (const l of sl ?? []) for (const n of (l.invoice_numbers || [])) out.add(String(n));
+  return out;
+}
+// A row gets the "on its way" message when it has today's invoice or a new one not yet sent.
+function hasNew(invs: ZInv[], sentInvs: Set<string>, today: string) {
+  return invs.some((i) => i.date === today || (i.date >= NEW_FROM && !sentInvs.has(i.number)));
+}
+
 // ── reminder list ───────────────────────────────────────────────────────
 async function buildList(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>) {
   const s = ctx.s;
@@ -360,11 +377,7 @@ async function buildList(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>) {
   }
   // Invoices whose first link was sent: any "sent" mark that listed the invoice number.
   // A new invoice (dated NEW_FROM or later) stays "not sent yet" (yellow) until then.
-  const sentInvs = new Set<string>();
-  {
-    const { data: sl } = await s.from('reminder_log').select('invoice_numbers').eq('action', 'sent').gte('at', `${NEW_FROM}T00:00:00+05:30`);
-    for (const l of sl ?? []) for (const n of (l.invoice_numbers || [])) sentInvs.add(String(n));
-  }
+  const sentInvs = await sentInvoices(s);
   // Payments we couldn't place: flag rows whose phone or total matches one.
   const { data: open } = await s.from('recon_payments').select('payment_id,paid_at,amount,vpa,note,suggestion').eq('outcome', 'unmatched').gte('paid_at', new Date(Date.now() - 14 * 86400e3).toISOString());
 
@@ -380,8 +393,15 @@ async function buildList(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>) {
       if (o?.razorpay_url && Math.abs(+(o.balance_due ?? -1) - g.invoices[0].balance) <= 1) link = o.razorpay_url;
     }
     const unlinked = g.invoices.filter((i) => !ordByInv.get(i.id)).map((i) => i.number);
-    const maybePaid = (open ?? []).filter((p: any) => (ph && p.suggestion?.phone === ph) || Math.abs(+p.amount - total) <= 1)
-      .map((p: any) => ({ payment_id: p.payment_id, amount: +p.amount, paid_at: p.paid_at, vpa: p.vpa }));
+    // A payment can only point at invoices dated on or before the day it was paid (IST).
+    // Match on phone, or on the total of those invoices (Somya, Dec 18).
+    const maybePaid = (open ?? []).filter((p: any) => {
+      const payD = istDate(Math.floor(new Date(p.paid_at).getTime() / 1000));
+      const elig = g.invoices.filter((i) => i.date <= payD);
+      if (!elig.length) return false;
+      const eligTotal = r2(elig.reduce((t, i) => t + i.balance, 0));
+      return (ph && p.suggestion?.phone === ph) || Math.abs(+p.amount - eligTotal) <= 1;
+    }).map((p: any) => ({ payment_id: p.payment_id, amount: +p.amount, paid_at: p.paid_at, vpa: p.vpa }));
     const st = lastLog.get(g.key);
     const sent = lastSent.get(g.key);
     rows.push({
@@ -389,7 +409,7 @@ async function buildList(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>) {
       invoices: g.invoices.map((i) => ({ id: i.id, number: i.number, date: i.date, balance: i.balance, total: i.total, sales_order_id: ordByInv.get(i.id)?.sales_order_id ?? null,
         is_new: i.date >= NEW_FROM, sent: sentInvs.has(i.number) })),
       oldest: g.invoices[0].date, link, unlinked,
-      message: link ? settings.msg_template.replace('{amount}', inr(total)).replace('{link}', link) : null,
+      message: link ? msgFor(settings, hasNew(g.invoices, sentInvs, today), total, link) : null,
       skip: skipMap.get(g.key) ? { reason: skipMap.get(g.key).reason, by: skipMap.get(g.key).added_by } : null,
       hold: st && st.action === 'hold' ? { note: st.note, by: st.by_name, at: st.at } : null,
       last_sent: sent ? { at: sent.at, by: sent.by_name, amount: sent.amount } : null,
@@ -410,11 +430,12 @@ async function makeLink(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>, key:
   const invs = [...unpaid.values()].filter((i) => keyOf(i.customer) === key && i.balance > 0);
   if (!invs.length) return { error: 'Nothing unpaid for this customer in Zoho now' };
   const total = r2(invs.reduce((t, i) => t + i.balance, 0));
+  const isNew = hasNew(invs, await sentInvoices(s), todayIST());
   const ords = await ordersBy(s, 'zoho_invoice_id', invs.map((i) => i.id));
   const ph = ords.map((o) => phone10(o.phone)).find(Boolean);
   if (!ph) return { error: 'No phone on file for this customer' };
   if (ords.length < invs.length) return { error: `Invoices ${invs.filter((i) => !ords.find((o) => o.zoho_invoice_id === i.id)).map((i) => i.number).join(', ')} have no order, so a link can't cover them`, total };
-  if (!ctx.live) return { dry_run: true, total, phone: ph, message: settings.msg_template.replace('{amount}', inr(total)).replace('{link}', '(link is made here once the panel is live)') };
+  if (!ctx.live) return { dry_run: true, total, phone: ph, message: msgFor(settings, isNew, total, '(link is made here once the panel is live)') };
 
   // The website finds invoices by the exact phone text on their line items. A phone saved
   // as "+91 83780 97493" (spaces) is missed, so write these invoices' phones as 10 digits.
@@ -453,7 +474,7 @@ async function makeLink(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>, key:
     const extra = (d.sales_order_ids || []).filter((so: string) => !ords.find((o) => o.sales_order_id === so));
     return { error: `The link came out ₹${inr(+d.amount)} but Zoho says ₹${inr(total)} is due, so it isn't shown here.` + (extra.length ? ` The website still counts ${extra.join(', ')} as unpaid; mark those paid first if Zoho shows them paid.` : '') + ' Press Make pay link again after that.', total, link_amount: d.amount };
   }
-  return { link: d.payment_url, total, message: settings.msg_template.replace('{amount}', inr(total)).replace('{link}', d.payment_url) };
+  return { link: d.payment_url, total, message: msgFor(settings, isNew, total, d.payment_url) };
 }
 
 // ── apply an unmatched payment by hand (owner) ─────────────────────────
