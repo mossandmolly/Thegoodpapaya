@@ -17,7 +17,9 @@
 //                recorded in Zoho; runs a recon first when the range includes today.
 //   mark_paid  : one invoice paid by hand. commit false = read Zoho's live balance for
 //                the confirm; commit true = record it in Zoho, set the order and line
-//                items paid, and log who and when (shows in the recorded tab).
+//                items paid, cancel every unpaid link that covers it (its own and any
+//                "pay all" link), and log who and when (shows in the recorded tab).
+//                Refuses if money was already paid on one of those links.
 //
 // Safety: recon_settings.live = false (default) is a dry run — no Zoho write,
 // no orders write, no Razorpay link made or cancelled. Only reminder_log /
@@ -131,6 +133,12 @@ async function rzpPayments(from: number, to: number): Promise<{ items: any[]; ca
   return { items: out, calls };
 }
 async function rzpCancelLink(id: string) { await fetch(`https://api.razorpay.com/v1/payment_links/${id}/cancel`, { method: 'POST', headers: { Authorization: rzpAuth() } }); }
+async function rzpLink(id: string): Promise<any> {
+  const r = await fetch(`https://api.razorpay.com/v1/payment_links/${id}`, { headers: { Authorization: rzpAuth() } });
+  const d = await r.json();
+  if (!r.ok) throw new Error(d?.error?.description || `Razorpay link read failed (${r.status})`);
+  return d;
+}
 async function rzpCloseQr(id: string) { await fetch(`https://api.razorpay.com/v1/payments/qr_codes/${id}/close`, { method: 'POST', headers: { Authorization: rzpAuth() } }); }
 
 // ── auth ────────────────────────────────────────────────────────────────
@@ -445,6 +453,26 @@ async function applyManual(ctx: Ctx, unpaid: Map<string, ZInv>, paymentId: strin
 // the invoice's line items paid (the site falls back to them for invoices with
 // no order), and logs who marked it and when in recon_payments (outcome
 // 'marked_paid'), so it shows in the Payments recorded tab.
+// Every open pay link that covers this order: its own link and any unused
+// "pay all" link whose breakdown includes it. Each is read from Razorpay so we
+// know whether anyone has paid on it.
+async function openLinks(s: DB, ord: Ord | undefined) {
+  if (!ord) return [];
+  const out: { id: string; kind: 'order' | 'total'; status: string; paid: number; amount: number }[] = [];
+  const ids: { id: string; kind: 'order' | 'total' }[] = [];
+  if (ord.razorpay_link_id) ids.push({ id: ord.razorpay_link_id, kind: 'order' });
+  const { data: bulk } = await s.from('razorpay_bulk_payment_links').select('razorpay_link_id')
+    .is('consumed_at', null).filter('breakdown', 'cs', JSON.stringify([{ sales_order_id: ord.sales_order_id }]));
+  for (const b of bulk ?? []) if (!ids.find((x) => x.id === b.razorpay_link_id)) ids.push({ id: b.razorpay_link_id, kind: 'total' });
+  for (const x of ids) {
+    try {
+      const l = await rzpLink(x.id);
+      out.push({ ...x, status: l.status, paid: r2((+l.amount_paid || 0) / 100), amount: r2((+l.amount || 0) / 100) });
+    } catch (e) { out.push({ ...x, status: 'unknown', paid: 0, amount: 0 }); }
+  }
+  return out;
+}
+
 async function markPaid(ctx: Ctx, body: any, by: string) {
   const s = ctx.s;
   const id = String(body.invoice_id || '');
@@ -453,8 +481,17 @@ async function markPaid(ctx: Ctx, body: any, by: string) {
   const inv = await zohoInvoice(ctx.token, id); ctx.zohoCalls++;
   const bal = r2(parseFloat(inv.balance ?? '0')), total = r2(parseFloat(inv.total ?? '0'));
   const ord = (await ordersBy(s, 'zoho_invoice_id', [id]))[0];
-  const info = { invoice_id: id, number: inv.invoice_number, customer: inv.customer_name, date: inv.date, zoho_balance: bal, zoho_total: total, zoho_status: inv.status, has_order: !!ord };
+  const links = await openLinks(s, ord);
+  const paidOn = links.filter((l) => l.paid > 0 || l.status === 'paid' || l.status === 'partially_paid');
+  const toCancel = links.filter((l) => l.status === 'created' && l.paid === 0);
+  const info = {
+    invoice_id: id, number: inv.invoice_number, customer: inv.customer_name, date: inv.date, zoho_balance: bal, zoho_total: total, zoho_status: inv.status, has_order: !!ord,
+    open_links: toCancel.map((l) => ({ kind: l.kind, amount: l.amount })),
+    paid_links: paidOn.map((l) => ({ kind: l.kind, amount: l.amount, paid: l.paid })),
+  };
   if (!body.commit) return { live: ctx.live, ...info };
+  // Someone already paid on a link that covers this invoice: the recon should record that payment, not a hand mark.
+  if (paidOn.length) return { error: `A pay link for ${inv.invoice_number} already has ₹${inr(paidOn[0].paid)} paid on it. Press Refresh so it is recorded, instead of marking it by hand.` };
   if (!ctx.live) return { dry_run: true, ...info };
   const method = body.method === 'cash' ? 'cash' : 'online';
   if (bal > 0) {
@@ -480,16 +517,31 @@ async function markPaid(ctx: Ctx, body: any, by: string) {
       payment_pending_verification: false, payment_claimed_method: null, payment_claimed_at: null, payment_claimed_by: null,
     }).eq('sales_order_id', ord.sales_order_id);
     if (error) throw new Error(`Zoho is paid, but the order didn't update: ${error.message}`);
-    try { if (ord.razorpay_link_id) await rzpCancelLink(ord.razorpay_link_id); if (ord.qr_code_id) await rzpCloseQr(ord.qr_code_id); } catch (_) { /* best effort */ }
+    try { if (ord.qr_code_id) await rzpCloseQr(ord.qr_code_id); } catch (_) { /* best effort */ }
+  }
+  // Cancel every unpaid link that still covers this invoice (its own and any "pay all"
+  // link), re-checking each just before, so a customer can't pay a stale total.
+  let cancelled = 0; const notCancelled: string[] = links.filter((l) => l.status === 'unknown').map((l) => `${l.kind} link couldn't be read`);
+  for (const l of toCancel) {
+    try {
+      const fresh = await rzpLink(l.id);
+      if (fresh.status !== 'created' || (+fresh.amount_paid || 0) > 0) { notCancelled.push(`${l.kind} link is ${fresh.status}`); continue; }
+      await rzpCancelLink(l.id);
+      const after = await rzpLink(l.id);
+      if (after.status !== 'cancelled') { notCancelled.push(`${l.kind} link is still ${after.status}`); continue; }
+      cancelled++;
+      if (l.kind === 'total') await s.from('razorpay_bulk_payment_links').delete().eq('razorpay_link_id', l.id).is('consumed_at', null);
+    } catch (e) { notCancelled.push(`${l.kind} link: ${(e as Error).message}`); }
   }
   await s.from('invoice_line_items').update({ payment_status: 'paid', balance: 0, amount_paid: total, updated_at: now }).eq('zoho_invoice_id', id);
-  const note = (bal > 0 ? `Marked paid by ${by} (${method})` : `Marked paid by ${by}; Zoho already showed it paid`) + (body.note ? `: ${String(body.note).slice(0, 200)}` : '');
+  const note = (bal > 0 ? `Marked paid by ${by} (${method})` : `Marked paid by ${by}; Zoho already showed it paid`) +
+    (cancelled ? `; cancelled ${cancelled} pay link${cancelled > 1 ? 's' : ''}` : '') + (body.note ? `: ${String(body.note).slice(0, 200)}` : '');
   await s.from('recon_payments').insert({
     payment_id: `manual_${id}_${Date.now()}`, paid_at: now, amount: bal > 0 ? bal : total, kind: 'manual', customer: inv.customer_name,
     outcome: 'marked_paid', invoice_numbers: [inv.invoice_number], sales_order_ids: ord ? [ord.sales_order_id] : [], applied_amount: bal,
     resolved_by: by, note, updated_at: now,
   });
-  return { ok: true, recorded: bal, ...info };
+  return { ok: true, recorded: bal, cancelled_links: cancelled, not_cancelled: notCancelled, ...info };
 }
 
 // ── main ────────────────────────────────────────────────────────────────

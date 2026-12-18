@@ -265,7 +265,18 @@ function mpBox(r, i, m) {
   var z = m.z, head = z.zoho_balance > 0
     ? "Zoho shows " + rupee(z.zoho_balance) + " due on " + esc(z.number) + ". Marking it paid records " + rupee(z.zoho_balance) + " in Zoho and shows the invoice as paid on the website."
     : "Zoho already shows " + esc(z.number) + " as paid. This updates the order and the website to match.";
-  return '<div class="mp">' + head + (S.live ? "" : " (Test mode: nothing will be written.)") + "<br>" +
+  if (z.paid_links && z.paid_links.length) {
+    var pl = z.paid_links[0];
+    return '<div class="mp">' + rupee(pl.paid) + " was already paid on " + (pl.kind === "total" ? "the total pay link" : "the pay link") + " that covers " + esc(z.number) +
+      ". Press Refresh so that payment is recorded, instead of marking it by hand. " +
+      '<button data-a="ipaidx" data-i="' + id + '">Close</button></div>';
+  }
+  var ol = z.open_links || [], lk = "";
+  if (ol.length) {
+    var tot = ol.filter(function (l) { return l.kind === "total"; }).length, own = ol.length - tot;
+    lk = " It also cancels " + (tot ? "the open total pay link" + (tot > 1 ? "s" : "") : "") + (tot && own ? " and " : "") + (own ? "this invoice's own pay link" : "") + ", so nobody pays the old amount.";
+  }
+  return '<div class="mp">' + head + lk + (S.live ? "" : " (Test mode: nothing will be written.)") + "<br>" +
     (z.zoho_balance > 0 ? 'Paid by <select id="pm_' + id + '"><option value="online">UPI / bank transfer</option><option value="cash">Cash</option></select>' : "") +
     '<input id="pn_' + id + '" placeholder="Note (e.g. GPay screenshot 18 Dec)"><br>' +
     '<button class="p" data-a="ipaidgo" data-k="' + k + '" data-i="' + id + '">' + (z.zoho_balance > 0 ? "Mark " + rupee(z.zoho_balance) + " paid" : "Mark paid") + "</button> " +
@@ -457,8 +468,11 @@ document.addEventListener("click", function (e) {
       if (!r.invoices.length) { S.data.rows = S.data.rows.filter(function (x) { return x.key !== r.key; }); S.sel = null; document.body.classList.remove("open"); }
       else r.oldest = r.invoices[0].date;
       S.rec = null;
+      var cx = j.cancelled_links || 0, nc = j.not_cancelled || [];
       $("stamp").textContent = j.number + " marked paid" + (j.recorded > 0 ? " (" + rupee(j.recorded) + " recorded in Zoho)" : "") +
-        (r.invoices.length ? ". Make a new pay link before sending." : ".");
+        (cx ? ", old pay link" + (cx > 1 ? "s" : "") + " cancelled" : "") +
+        (r.invoices.length ? ". Make a new pay link before sending." : ".") +
+        (nc.length ? " Couldn't cancel: " + nc.join("; ") + "." : "");
       render();
     }).catch(function (err) { alert(err.message); b.disabled = false; b.textContent = "Try again"; });
     return;
