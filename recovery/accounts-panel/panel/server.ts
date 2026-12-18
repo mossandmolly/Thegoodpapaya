@@ -302,6 +302,7 @@ function card(r, s) {
   if (r.skip) flags += '<span class="flag f-m">Don\'t remind' + (r.skip.reason ? ": " + esc(r.skip.reason) : "") + "</span>";
   if (r.unlinked.length) flags += '<span class="flag f-r">No order for ' + esc(r.unlinked.join(", ")) + ": send by hand</span>";
   if (!r.phone) flags += '<span class="flag f-r">No phone on file</span>';
+  if (r.linkErr) flags += '<div class="flag f-r">Couldn\'t make the pay link: ' + esc(r.linkErr) + "</div>";
   var msg = S.msgs[r.key] || r.message;
   var k = esc(r.key);
   var acts = "";
@@ -486,8 +487,8 @@ document.addEventListener("click", function (e) {
     b.textContent = "Making link…";
     api({ action: "make_link", customer_key: r.key, customer: r.customer }).then(function (j) {
       if (j.error) throw new Error(j.error);
-      S.msgs[r.key] = j.message; if (j.link) r.link = j.link; done();
-    }).catch(fail);
+      S.msgs[r.key] = j.message; if (j.link) r.link = j.link; r.linkErr = null; done();
+    }).catch(function (err) { r.linkErr = err.message; render(); alert("Couldn't make the pay link.\n\n" + err.message); });
   } else if (a === "sent") {
     if (r.maybe_paid.length && !confirm(r.customer + " may already have paid. Mark as sent anyway?")) { b.disabled = false; return; }
     logMark(r, "sent").then(function () { localLog(r, "sent"); done(); }).catch(fail);
