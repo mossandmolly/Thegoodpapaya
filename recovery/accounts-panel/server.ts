@@ -60,6 +60,7 @@ const PAGE = String.raw`<!DOCTYPE html>
   .ofd-no { display:block; margin:4px 0 6px; padding:6px 8px; border-radius:6px; background:#fde7e5; color:#b3140a; border:2px solid #d93025; font-weight:800; font-size:15px; letter-spacing:.3px; }
   .ofd-no small { display:block; font-weight:600; font-size:12px; letter-spacing:0; color:#8a1c14; }
   .ofd-ok { display:inline-block; margin-left:6px; padding:1px 6px; border-radius:6px; background:#e3f4e8; color:#145c2b; font-weight:700; font-size:12px; }
+  .mpa table { border-collapse:collapse; width:100%; margin:6px 0; } .mpa td { padding:2px 4px; border-bottom:1px dashed #e2e2e2; } .mpa .bad { color:#8a1c14; } .mpa .ok { color:#145c2b; }
   .mp { background:#f6f8f4; border:1px solid #dfe6d8; border-radius:6px; padding:8px; margin:4px 0 8px; font-size:13px; }
   .mp select, .mp input { font-size:13px; padding:4px; margin:4px 4px 4px 0; }
   .mp input { width:60%; }
@@ -205,7 +206,7 @@ const PAGE = String.raw`<!DOCTYPE html>
 
 <script>
 var API = "https://fykqprogzqcfzrgwlrem.supabase.co/functions/v1/accounts-recon";
-var S = { sort: JSON.parse(localStorage.getItem("gpa_sort") || "null") || { k: "old", d: 1 }, sel: null, selIdx: 0, vis: [], pin: localStorage.getItem("gpa_pin") || "", key: "", who: localStorage.getItem("gpa_who") || "", role: "", live: false, data: null, at: 0, tab: "open", age: 0, msgs: {}, mp: {}, view: "rem", rec: null, rsort: JSON.parse(localStorage.getItem("gpa_rsort") || "null") || { k: "time", d: -1 } };
+var S = { sort: JSON.parse(localStorage.getItem("gpa_sort") || "null") || { k: "old", d: 1 }, sel: null, selIdx: 0, vis: [], pin: localStorage.getItem("gpa_pin") || "", key: "", who: localStorage.getItem("gpa_who") || "", role: "", live: false, data: null, at: 0, tab: "open", age: 0, msgs: {}, mp: {}, mpa: {}, view: "rem", rec: null, rsort: JSON.parse(localStorage.getItem("gpa_rsort") || "null") || { k: "time", d: -1 } };
 var qs = new URLSearchParams(location.search);
 if (qs.get("key")) { S.key = qs.get("key"); history.replaceState(null, "", location.pathname); }
 function $(id) { return document.getElementById(id); }
@@ -379,6 +380,32 @@ function mpBox(r, i, m) {
     '<button data-a="ipaidx" data-i="' + id + '">Cancel</button></div>';
 }
 
+function mpaBox(r, m) {
+  var k = esc(r.key);
+  if (m.loading) return '<div class="mp mpa">Checking Zoho for ' + r.invoices.length + ' invoices…</div>';
+  var rows = "", tot = 0, n = 0;
+  m.items.forEach(function (it) {
+    var i = it.inv, d = i.date.slice(8, 10) + "/" + i.date.slice(5, 7), st = "";
+    if (it.res) st = it.res.ok ? '<span class="ok">Done</span>' : '<span class="bad">Failed: ' + esc(it.res.err) + "</span>";
+    else if (it.err) st = '<span class="bad">Couldn\'t read Zoho: ' + esc(it.err) + "</span>";
+    else if (it.skip) st = '<span class="bad">' + esc(it.skip) + "</span>";
+    else { st = it.z.zoho_balance > 0 ? rupee(it.z.zoho_balance) : "Already paid in Zoho"; tot += it.z.zoho_balance > 0 ? it.z.zoho_balance : 0; n++; }
+    rows += "<tr><td>" + d + "</td><td>" + esc((it.z && it.z.number) || i.number) + "</td><td>" + st + "</td></tr>";
+  });
+  tot = Math.round(tot * 100) / 100;
+  var head = m.done ? (m.failed ? m.failed + " failed. The rest are marked paid." : "All marked paid.") :
+    "These invoices will be marked paid one by one, the same way as Mark paid on each: recorded in Zoho, the order and website updated, and old pay links cancelled. Zoho due:";
+  var body = '<div class="mp mpa">' + head + "<table><tr><td><b>Date</b></td><td><b>Invoice</b></td><td><b>Zoho due</b></td></tr>" + rows +
+    (m.done ? "" : '<tr><td></td><td><b>Total</b></td><td><b>' + rupee(tot) + "</b></td></tr>") + "</table>";
+  if (m.done || m.running) return body + (m.running ? "Marking… " + m.running + "</div>" : '<button data-a="apaidx" data-k="' + k + '">Close</button></div>');
+  if (!n) return body + 'Nothing here can be marked. <button data-a="apaidx" data-k="' + k + '">Close</button></div>';
+  return body + (S.live ? "" : "(Test mode: nothing will be written.)<br>") +
+    (tot > 0 ? 'Paid by <select id="apm_' + k + '"><option value="online">UPI / bank transfer</option><option value="cash">Cash</option></select>' : "") +
+    '<input id="apn_' + k + '" placeholder="Note (e.g. GPay screenshot 18 Dec)"><br>' +
+    '<button class="p" data-a="apaidgo" data-k="' + k + '">Mark all ' + n + " paid" + (tot > 0 ? " (" + rupee(tot) + ")" : "") + "</button> " +
+    '<button data-a="apaidx" data-k="' + k + '">Cancel</button></div>';
+}
+
 function card(r, s) {
   var invs = r.invoices.map(function (i) {
     var id = esc(i.id), m = S.mp[i.id];
@@ -392,6 +419,9 @@ function card(r, s) {
     if (m) h += mpBox(r, i, m);
     return h;
   }).join("");
+  var ma = S.mpa[r.key];
+  if (ma) invs += mpaBox(r, ma);
+  else if (r.invoices.length > 1) invs += '<div class="iv"><span class="muted">' + r.invoices.length + ' unpaid invoices</span><button data-a="apaid" data-k="' + esc(r.key) + '">Mark all paid</button></div>';
   var flags = "";
   var age = daysAgo(r.oldest);
   flags += '<span class="flag f-m">' + age + (age === 1 ? " day" : " days") + " old</span>";
@@ -573,6 +603,54 @@ document.addEventListener("click", function (e) {
   if (a === "copy") { copy(msg).then(function () { b.textContent = "Copied"; setTimeout(function () { b.textContent = "Copy"; }, 1500); }); return; }
   var iid = b.getAttribute("data-i");
   if (a === "ipaidx") { delete S.mp[iid]; render(); return; }
+  if (a === "apaidx") { delete S.mpa[k]; render(); return; }
+  if (a === "apaid") {
+    var ivs = r.invoices.slice();
+    S.mpa[k] = { loading: 1 }; render();
+    Promise.all(ivs.map(function (i) {
+      return api({ action: "mark_paid", invoice_id: i.id, commit: false }).then(function (j) {
+        if (j.error) throw new Error(j.error);
+        var it = { inv: i, z: j };
+        if (j.paid_links && j.paid_links.length) it.skip = rupee(j.paid_links[0].paid) + " already paid on a pay link: press Refresh instead";
+        return it;
+      }).catch(function (err) { return { inv: i, err: err.message }; });
+    })).then(function (items) { S.mpa[k] = { items: items }; render(); });
+    return;
+  }
+  if (a === "apaidgo") {
+    var ma = S.mpa[k]; if (!ma || !ma.items || ma.running) return;
+    var apm = $("apm_" + k), apn = $("apn_" + k);
+    var amethod = apm ? apm.value : "online", anote = apn ? apn.value.trim() : "";
+    var todo = ma.items.filter(function (it) { return it.z && !it.skip && !it.err; });
+    var okIds = [], recorded = 0, cxl = 0, ncx = [], step = 0;
+    ma.running = "0 of " + todo.length; render();
+    todo.reduce(function (pr, it) {
+      return pr.then(function () {
+        return api({ action: "mark_paid", invoice_id: it.inv.id, commit: true, method: amethod, note: anote }).then(function (j) {
+          if (j.error) throw new Error(j.error);
+          it.res = { ok: true };
+          if (!j.dry_run) { okIds.push(it.inv.id); recorded += j.recorded > 0 ? j.recorded : 0; cxl += j.cancelled_links || 0; ncx = ncx.concat(j.not_cancelled || []); }
+        }).catch(function (err) { it.res = { ok: false, err: err.message }; })
+          .then(function () { step++; ma.running = step + " of " + todo.length; render(); });
+      });
+    }, Promise.resolve()).then(function () {
+      ma.running = null; ma.done = true;
+      ma.failed = todo.filter(function (it) { return !it.res.ok; }).length;
+      if (!S.live) { alert("Test mode: would mark " + todo.length + " invoices paid."); delete S.mpa[k]; render(); return; }
+      r.invoices = r.invoices.filter(function (x) { return okIds.indexOf(x.id) < 0; });
+      r.total = Math.round(r.invoices.reduce(function (t, x) { return t + x.balance; }, 0) * 100) / 100;
+      if (okIds.length) { delete S.msgs[r.key]; r.message = null; r.link = null; S.rec = null; }
+      if (!r.invoices.length) { S.data.rows = S.data.rows.filter(function (x) { return x.key !== r.key; }); S.sel = null; delete S.mpa[k]; document.body.classList.remove("open"); }
+      else { r.oldest = r.invoices[0].date; if (!ma.failed) delete S.mpa[k]; }
+      $("stamp").textContent = r.customer + ": " + okIds.length + " invoice" + (okIds.length === 1 ? "" : "s") + " marked paid" +
+        (recorded > 0 ? " (" + rupee(Math.round(recorded * 100) / 100) + " recorded in Zoho)" : "") +
+        (cxl ? ", old pay links cancelled" : "") + (ma.failed ? ". " + ma.failed + " failed, see the card." : ".") +
+        (r.invoices.length ? " Make a new pay link before sending." : "") +
+        (ncx.length ? " Couldn't cancel: " + ncx.join("; ") + "." : "");
+      render();
+    });
+    return;
+  }
   if (a === "ipaid") {
     S.mp[iid] = { loading: 1 }; render();
     api({ action: "mark_paid", invoice_id: iid, commit: false }).then(function (j) {
@@ -913,3 +991,4 @@ Bun.serve({
     return new Response("Not found", { status: 404 });
   },
 });
+
