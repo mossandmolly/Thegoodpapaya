@@ -1,0 +1,495 @@
+// accounts-recon — Razorpay → Zoho payment recon + unpaid-invoice reminder list.
+//
+// One function, several actions (POST JSON):
+//   recon      : read Razorpay payments since the last run, apply any that Zoho
+//                still shows unpaid (link, "pay all" bulk link, or QR matched by
+//                phone + amount). Webhook already covers most; this catches the
+//                rest (static QR, failed Zoho writes).
+//   refresh    : recon, then read Zoho unpaid invoices and return the reminder
+//                list (one row per customer) + payments we could not place.
+//   list       : the reminder list only (no recon).
+//   make_link  : make/refresh the "pay all" link for one customer (on Copy).
+//   mark       : sent | hold | unhold for one customer (Rohit's marks).
+//   skip/unskip: edit the never-remind list.
+//   apply      : owner only — apply one unmatched payment to chosen invoices.
+//   dismiss    : owner only — clear an unmatched payment (already handled by hand).
+//
+// Safety: recon_settings.live = false (default) is a dry run — no Zoho write,
+// no orders write, no Razorpay link made or cancelled. Only reminder_log /
+// reminder_skip / recon_payments / recon_runs are written.
+//
+// Auth: x-internal-secret header (same secret as mark-order-paid, for SQL /
+// pg_cron), or body.pin (panel PIN, staff), or body.key (owner key).
+//
+// Env: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, RAZORPAY_KEY_ID,
+//      RAZORPAY_KEY_SECRET, ZOHO_CLIENT_ID, ZOHO_CLIENT_SECRET,
+//      ZOHO_REFRESH_TOKEN, ZOHO_ORGANIZATION_ID (ZOHO_BASE_URL optional)
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+
+function env(k: string) { const v = Deno.env.get(k); if (!v) throw new Error(`Missing env: ${k}`); return v; }
+const CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, apikey, x-internal-secret',
+};
+const json = (o: unknown, status = 200) =>
+  new Response(JSON.stringify(o), { status, headers: { ...CORS, 'Content-Type': 'application/json' } });
+
+const db = () => createClient(env('SUPABASE_URL'), env('SUPABASE_SERVICE_ROLE_KEY'));
+type DB = ReturnType<typeof db>;
+
+const r2 = (n: number) => Math.round(n * 100) / 100;
+const keyOf = (s: string) => (s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const phone10 = (s: string | null | undefined) => {
+  const d = String(s || '').replace(/\D/g, '');
+  return d.length >= 10 ? d.slice(-10) : '';
+};
+const istDate = (unixSec: number) => new Date((unixSec + 19800) * 1000).toISOString().slice(0, 10);
+const todayIST = () => istDate(Math.floor(Date.now() / 1000));
+const inr = (n: number) => n.toLocaleString('en-IN', { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 });
+
+// ── Zoho ────────────────────────────────────────────────────────────────
+async function zohoToken(s: DB): Promise<string> {
+  const { data: row } = await s.from('zoho_token_cache').select('access_token,expires_at,refresh_token').eq('id', 1).maybeSingle();
+  if (row && new Date(row.expires_at).getTime() > Date.now() + 60_000) return row.access_token;
+  const res = await fetch('https://accounts.zoho.in/oauth/v2/token', {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'refresh_token', client_id: env('ZOHO_CLIENT_ID'), client_secret: env('ZOHO_CLIENT_SECRET'), refresh_token: row?.refresh_token || env('ZOHO_REFRESH_TOKEN') }),
+  });
+  const d = await res.json();
+  if (!d.access_token) throw new Error(`Zoho OAuth failed: ${JSON.stringify(d)}`);
+  const exp = Date.now() + (d.expires_in ?? 3600) * 1000;
+  await s.from('zoho_token_cache').upsert({ id: 1, access_token: d.access_token, expires_at: new Date(exp).toISOString(), ...(d.refresh_token ? { refresh_token: d.refresh_token } : {}) });
+  return d.access_token;
+}
+const zBase = () => Deno.env.get('ZOHO_BASE_URL') ?? 'https://www.zohoapis.in/inventory/v1';
+const zUrl = (path: string) => `${zBase()}${path}${path.includes('?') ? '&' : '?'}organization_id=${env('ZOHO_ORGANIZATION_ID')}`;
+
+type ZInv = { id: string; number: string; customer_id: string; customer: string; date: string; created: number; total: number; balance: number; status: string };
+
+async function zohoUnpaid(token: string): Promise<{ list: ZInv[]; calls: number }> {
+  const seen = new Map<string, ZInv>();
+  let calls = 0;
+  for (const filter of ['Status.Unpaid', 'Status.PartiallyPaid']) {
+    let page = 1, more = true;
+    while (more && page <= 40) {
+      const res = await fetch(zUrl(`/invoices?filter_by=${encodeURIComponent(filter)}&per_page=200&page=${page}`), { headers: { Authorization: `Zoho-oauthtoken ${token}` } });
+      calls++;
+      const d = await res.json();
+      if (!res.ok) throw new Error(d?.message || `Zoho list failed (${res.status})`);
+      for (const i of d.invoices || []) {
+        const bal = parseFloat(i.balance ?? '0');
+        if (bal <= 0 || i.status === 'void' || i.status === 'draft') continue;
+        seen.set(i.invoice_id, { id: i.invoice_id, number: i.invoice_number, customer_id: i.customer_id, customer: i.customer_name, date: i.date, created: i.created_time ? Math.floor(new Date(i.created_time).getTime() / 1000) : 0, total: parseFloat(i.total ?? '0'), balance: bal, status: i.status });
+      }
+      more = !!d.page_context?.has_more_page;
+      page++;
+    }
+  }
+  return { list: [...seen.values()], calls };
+}
+
+async function zohoInvoice(token: string, id: string): Promise<any> {
+  const res = await fetch(zUrl(`/invoices/${id}`), { headers: { Authorization: `Zoho-oauthtoken ${token}` } });
+  const d = await res.json();
+  if (!res.ok || !d.invoice) throw new Error(d?.message || `Zoho invoice fetch failed (${res.status})`);
+  return d.invoice;
+}
+
+async function zohoRecordPayment(token: string, inv: ZInv, amount: number, payId: string, payDate: string) {
+  const res = await fetch(zUrl('/customerpayments'), {
+    method: 'POST',
+    headers: { Authorization: `Zoho-oauthtoken ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      customer_id: inv.customer_id, payment_mode: 'onlinepayment', amount, date: payDate,
+      reference_number: `Razorpay recon — ${payId}`,
+      invoices: [{ invoice_id: inv.id, amount_applied: amount }],
+    }),
+  });
+  const d = await res.json();
+  if (!res.ok) throw new Error(d?.message || `Zoho payment failed (${res.status})`);
+}
+
+// ── Razorpay ────────────────────────────────────────────────────────────
+const rzpAuth = () => 'Basic ' + btoa(`${env('RAZORPAY_KEY_ID')}:${env('RAZORPAY_KEY_SECRET')}`);
+async function rzpPayments(from: number, to: number): Promise<{ items: any[]; calls: number }> {
+  const out: any[] = []; let skip = 0, calls = 0;
+  while (calls < 30) {
+    const res = await fetch(`https://api.razorpay.com/v1/payments?from=${from}&to=${to}&count=100&skip=${skip}`, { headers: { Authorization: rzpAuth() } });
+    calls++;
+    const d = await res.json();
+    if (!res.ok) throw new Error(d?.error?.description || `Razorpay list failed (${res.status})`);
+    out.push(...(d.items || []));
+    if ((d.items || []).length < 100) break;
+    skip += 100;
+  }
+  return { items: out, calls };
+}
+async function rzpCancelLink(id: string) { await fetch(`https://api.razorpay.com/v1/payment_links/${id}/cancel`, { method: 'POST', headers: { Authorization: rzpAuth() } }); }
+async function rzpCloseQr(id: string) { await fetch(`https://api.razorpay.com/v1/payments/qr_codes/${id}/close`, { method: 'POST', headers: { Authorization: rzpAuth() } }); }
+
+// ── auth ────────────────────────────────────────────────────────────────
+async function whoIs(s: DB, req: Request, body: any, settings: any): Promise<'system' | 'owner' | 'staff'> {
+  const internal = (req.headers.get('x-internal-secret') || '').trim();
+  if (internal) {
+    const { data, error } = await s.rpc('check_mark_order_paid_secret', { p_secret: internal });
+    if (!error && data === true) return 'system';
+    throw new Error('Not authenticated');
+  }
+  if (body.key && body.key === settings.owner_key) return 'owner';
+  if (body.pin && String(body.pin) === String(settings.panel_pin)) return 'staff';
+  throw new Error('Wrong PIN');
+}
+
+// ── orders lookup ───────────────────────────────────────────────────────
+type Ord = { sales_order_id: string; customer_name: string; phone: string | null; zoho_invoice_id: string | null; invoice_number: string | null; invoice_date: string | null; amount_paid: number | null; invoice_total: number | null; balance_due: number | null; razorpay_link_id: string | null; razorpay_url: string | null; qr_code_id: string | null; status: string | null };
+const ORD_COLS = 'sales_order_id,customer_name,phone,zoho_invoice_id,invoice_number,invoice_date,amount_paid,invoice_total,balance_due,razorpay_link_id,razorpay_url,qr_code_id,status';
+
+async function ordersBy(s: DB, col: string, vals: string[]): Promise<Ord[]> {
+  const out: Ord[] = [];
+  const uniq = [...new Set(vals.filter(Boolean))];
+  for (let i = 0; i < uniq.length; i += 150) {
+    const { data, error } = await s.from('orders').select(ORD_COLS).in(col, uniq.slice(i, i + 150));
+    if (error) throw new Error(error.message);
+    out.push(...((data ?? []) as Ord[]));
+  }
+  return out;
+}
+
+// ── apply one slice of a payment to one invoice ─────────────────────────
+async function applySlice(ctx: Ctx, pay: any, inv: ZInv, amount: number, ord: Ord | undefined) {
+  amount = r2(Math.min(amount, inv.balance));
+  if (amount <= 0) return 0;
+  if (ctx.live) {
+    await zohoRecordPayment(ctx.token!, inv, amount, pay.id, istDate(pay.created_at));
+    ctx.zohoCalls++;
+    if (ord) {
+      const newPaid = r2((+(ord.amount_paid ?? 0)) + amount);
+      const newBal = r2(Math.max(0, inv.balance - amount));
+      const upd: Record<string, unknown> = { amount_paid: newPaid, balance_due: newBal };
+      if (newBal <= 0) {
+        Object.assign(upd, { payment_collected: true, payment_collected_method: 'online', payment_collected_at: new Date().toISOString(),
+          razorpay_link_id: null, razorpay_url: null, qr_code_id: null, qr_image_url: null, qr_created_at: null });
+        // Money came in some other way: close any live link/QR so it can't be paid twice.
+        try { if (ord.razorpay_link_id) await rzpCancelLink(ord.razorpay_link_id); if (ord.qr_code_id) await rzpCloseQr(ord.qr_code_id); } catch (_) { /* best effort */ }
+      }
+      await ctx.s.from('orders').update(upd).eq('sales_order_id', ord.sales_order_id);
+    }
+  }
+  inv.balance = r2(inv.balance - amount);   // keep the in-memory picture current for the list
+  return amount;
+}
+
+type Ctx = { s: DB; live: boolean; token?: string; zohoCalls: number; runId: number };
+
+// ── recon ───────────────────────────────────────────────────────────────
+async function recon(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>) {
+  const s = ctx.s;
+  const now = Math.floor(Date.now() / 1000);
+  const to = now - (settings.min_age_minutes ?? 10) * 60;
+  const from = ctx.live && settings.last_payment_ts
+    ? Number(settings.last_payment_ts) - 3600                 // 1 h overlap; outcomes make re-reads harmless
+    : now - (settings.first_run_days ?? 3) * 86400;
+  const { items, calls } = await rzpPayments(from, to);
+  const captured = items.filter((p) => p.status === 'captured' && !(p.amount_refunded > 0));
+
+  // Already settled in an earlier run: don't touch again.
+  const ids = captured.map((p) => p.id);
+  const prior = new Map<string, any>();
+  for (let i = 0; i < ids.length; i += 200) {
+    const { data } = await s.from('recon_payments').select('payment_id,outcome').in('payment_id', ids.slice(i, i + 200));
+    for (const r of data ?? []) prior.set(r.payment_id, r);
+  }
+  // Re-try payments we couldn't place before (last 14 days) — a phone may have been saved since.
+  const { data: older } = await s.from('recon_payments').select('payment_id,paid_at,amount,vpa,contact,kind,notes')
+    .in('outcome', ['unmatched', 'would_apply', 'error']).gte('paid_at', new Date(Date.now() - 14 * 86400e3).toISOString());
+  const work: any[] = captured.filter((p) => !['applied', 'already_paid', 'partly_applied', 'resolved', 'no_due'].includes(prior.get(p.id)?.outcome));
+  for (const o of older ?? []) {
+    if (work.some((w) => w.id === o.payment_id)) continue;
+    work.push({ id: o.payment_id, created_at: Math.floor(new Date(o.paid_at).getTime() / 1000), amount: Math.round(+o.amount * 100), vpa: o.vpa, contact: o.contact, notes: o.notes, _old: true });
+  }
+
+  // Orders for link/bulk payments.
+  const soIds: string[] = [];
+  const notesOf = (p: any) => (p.notes && !Array.isArray(p.notes) ? p.notes : {});
+  for (const p of work) {
+    const n = notesOf(p);
+    if (n.sales_order_id) soIds.push(n.sales_order_id);
+    if (n.sales_order_ids) soIds.push(...String(n.sales_order_ids).split(','));
+  }
+  const ordBySo = new Map((await ordersBy(s, 'sales_order_id', soIds)).map((o) => [o.sales_order_id, o]));
+
+  // QR phone matching: unpaid invoices → orders → phone.
+  const ordByInv = new Map((await ordersBy(s, 'zoho_invoice_id', [...unpaid.keys()])).map((o) => [o.zoho_invoice_id!, o]));
+  const invByPhone = new Map<string, ZInv[]>();
+  for (const inv of unpaid.values()) {
+    const ph = phone10(ordByInv.get(inv.id)?.phone);
+    if (!ph) continue;
+    if (!invByPhone.has(ph)) invByPhone.set(ph, []);
+    invByPhone.get(ph)!.push(inv);
+  }
+
+  const counts: Record<string, number> = {};
+  const rows: any[] = [];
+  for (const p of work.sort((a, b) => a.created_at - b.created_at)) {
+    const amt = r2(p.amount / 100);
+    const n = notesOf(p);
+    const kind = n.bulk === 'true' || n.sales_order_ids ? 'bulk' : n.sales_order_id ? 'link' : (p.description === 'QRv2 Payment' || !Object.keys(n).length) ? 'qr' : 'other';
+    const payDate = istDate(p.created_at);
+    let outcome = 'unmatched', applied = 0, note = '', suggestion: any = null;
+    const sos: string[] = [], nums: string[] = [];
+    try {
+      if (kind === 'link' || kind === 'bulk') {
+        const list = kind === 'link' ? [n.sales_order_id] : String(n.sales_order_ids).split(',');
+        let left = amt, anyUnpaid = false, remade = false;
+        for (const so of list) {
+          const ord = ordBySo.get(so); sos.push(so);
+          const inv = ord?.zoho_invoice_id ? unpaid.get(ord.zoho_invoice_id) : undefined;
+          if (!inv) continue;
+          anyUnpaid = true;
+          // Invoice remade after the payment: the payment sat on the old invoice. Don't apply twice.
+          if (inv.created && inv.created > p.created_at) { note = `${inv.number} was made after this payment; check by hand`; remade = true; continue; }
+          const got = await applySlice(ctx, p, inv, left, ord);
+          if (got > 0) { nums.push(inv.number); applied = r2(applied + got); left = r2(left - got); }
+          if (left <= 0) break;
+        }
+        outcome = !anyUnpaid ? 'already_paid' : applied > 0 ? (ctx.live ? 'applied' : 'would_apply') : remade ? 'error' : 'already_paid';
+        if (applied > 0) note = `Zoho still showed ₹${inr(applied)} due on ${nums.join(', ')}` + (remade ? `; ${note}` : '');
+      } else {
+        // QR / no notes: phone from the UPI id (e.g. 98xxxxxxxx@okbank) or the contact.
+        const ph = phone10(String(p.vpa || '').split(/[@-]/)[0]) || (phone10(p.contact) !== '9999999999' ? phone10(p.contact) : '');
+        const cands = (invByPhone.get(ph) || []).filter((i) => i.balance > 0 && i.date <= payDate && !(i.created && i.created > p.created_at)).sort((a, b) => a.date.localeCompare(b.date));
+        const one = cands.filter((i) => Math.abs(i.balance - amt) <= 1);
+        const sum = r2(cands.reduce((t, i) => t + i.balance, 0));
+        let pick: ZInv[] = [];
+        if (one.length === 1) pick = one;
+        else if (cands.length > 1 && Math.abs(sum - amt) <= 1) pick = cands;
+        if (ph && pick.length) {
+          let left = amt;
+          for (const inv of pick) {
+            const ord = ordByInv.get(inv.id);
+            if (ord) sos.push(ord.sales_order_id);
+            const got = await applySlice(ctx, p, inv, left, ord);
+            nums.push(inv.number); applied = r2(applied + got); left = r2(left - got);
+          }
+          outcome = ctx.live ? 'applied' : 'would_apply';
+          note = `Phone ${ph} + amount match`;
+        } else {
+          // Suggestions only (never applied on their own): same phone, or same amount.
+          const sameAmt = [...unpaid.values()].filter((i) => Math.abs(i.balance - amt) <= 1 && i.date <= payDate).slice(0, 5);
+          suggestion = {
+            phone: ph || null,
+            same_phone: cands.map((i) => ({ id: i.id, number: i.number, customer: i.customer, date: i.date, balance: i.balance })),
+            same_amount: sameAmt.map((i) => ({ id: i.id, number: i.number, customer: i.customer, date: i.date, balance: i.balance })),
+          };
+          note = ph ? (cands.length ? `Phone ${ph} has ₹${inr(sum)} due; amount doesn't match` : `No unpaid invoice for phone ${ph}`) : 'No phone in the UPI id';
+          // Known phone with nothing due: almost always marked paid by hand already. Keep for the record, don't list it.
+          outcome = ph && !(invByPhone.get(ph) || []).length ? 'no_due' : 'unmatched';
+        }
+      }
+    } catch (e: any) { outcome = 'error'; note = e.message; }
+    counts[outcome] = (counts[outcome] || 0) + 1;
+    rows.push({
+      payment_id: p.id, paid_at: new Date(p.created_at * 1000).toISOString(), amount: amt, vpa: p.vpa || null, contact: p.contact || null,
+      kind, notes: Object.keys(n).length ? n : null, outcome, sales_order_ids: sos, invoice_numbers: nums, applied_amount: applied,
+      note, suggestion, last_run: ctx.runId, updated_at: new Date().toISOString(),
+    });
+  }
+  // Store only what's useful: anything not plain "already paid" (keeps the table small),
+  // plus already-paid rows that were previously unmatched (so they drop off the list).
+  const keep = rows.filter((r) => r.outcome !== 'already_paid' || prior.has(r.payment_id) || work.find((w) => w.id === r.payment_id)?._old);
+  for (let i = 0; i < keep.length; i += 200) await s.from('recon_payments').upsert(keep.slice(i, i + 200));
+
+  if (ctx.live) {
+    const maxTs = captured.reduce((m, p) => Math.max(m, p.created_at), Number(settings.last_payment_ts || 0));
+    await s.from('recon_settings').update({ last_payment_ts: maxTs || to, updated_at: new Date().toISOString() }).eq('id', 1);
+  }
+  return { window: { from: new Date(from * 1000).toISOString(), to: new Date(to * 1000).toISOString() }, razorpay_calls: calls, payments_read: items.length, captured: captured.length, checked: work.length, counts };
+}
+
+// ── reminder list ───────────────────────────────────────────────────────
+async function buildList(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>) {
+  const s = ctx.s;
+  const today = todayIST();
+  const invs = [...unpaid.values()].filter((i) => i.balance > 0 && (settings.include_today || i.date < today));
+  const ordByInv = new Map((await ordersBy(s, 'zoho_invoice_id', invs.map((i) => i.id))).map((o) => [o.zoho_invoice_id!, o]));
+
+  // Group by Zoho customer.
+  const groups = new Map<string, { key: string; customer: string; invoices: ZInv[] }>();
+  for (const i of invs) {
+    const k = keyOf(i.customer);
+    if (!groups.has(k)) groups.set(k, { key: k, customer: i.customer, invoices: [] });
+    groups.get(k)!.invoices.push(i);
+  }
+  // Phone fallback by customer name (latest order with a phone).
+  const noPhone = [...groups.values()].filter((g) => !g.invoices.some((i) => phone10(ordByInv.get(i.id)?.phone))).map((g) => g.customer);
+  const namePhone = new Map<string, string>();
+  if (noPhone.length) {
+    const { data } = await s.from('orders').select('customer_name,phone,created_at').in('customer_name', noPhone).not('phone', 'is', null).order('created_at', { ascending: false });
+    for (const o of data ?? []) { const k = keyOf(o.customer_name); if (!namePhone.has(k) && phone10(o.phone)) namePhone.set(k, phone10(o.phone)); }
+  }
+  const { data: skips } = await s.from('reminder_skip').select('*');
+  const skipMap = new Map((skips ?? []).map((r: any) => [r.customer_key, r]));
+  const { data: logs } = await s.from('reminder_log').select('customer_key,action,note,by_name,at,amount').gte('at', new Date(Date.now() - 30 * 86400e3).toISOString()).order('at', { ascending: false });
+  const lastLog = new Map<string, any>(); const lastSent = new Map<string, any>();
+  for (const l of logs ?? []) {
+    if (['sent', 'hold', 'unhold'].includes(l.action) && !lastLog.has(l.customer_key)) lastLog.set(l.customer_key, l);
+    if (l.action === 'sent' && !lastSent.has(l.customer_key)) lastSent.set(l.customer_key, l);
+  }
+  // Payments we couldn't place: flag rows whose phone or total matches one.
+  const { data: open } = await s.from('recon_payments').select('payment_id,paid_at,amount,vpa,note,suggestion').eq('outcome', 'unmatched').gte('paid_at', new Date(Date.now() - 14 * 86400e3).toISOString());
+
+  const rows = [];
+  for (const g of groups.values()) {
+    g.invoices.sort((a, b) => a.date.localeCompare(b.date));
+    const total = r2(g.invoices.reduce((t, i) => t + i.balance, 0));
+    const ph = g.invoices.map((i) => phone10(ordByInv.get(i.id)?.phone)).find(Boolean) || namePhone.get(g.key) || '';
+    // Ready link only when one invoice and its order already has a live link for the full Zoho balance.
+    let link: string | null = null;
+    if (g.invoices.length === 1) {
+      const o = ordByInv.get(g.invoices[0].id);
+      if (o?.razorpay_url && Math.abs(+(o.balance_due ?? -1) - g.invoices[0].balance) <= 1) link = o.razorpay_url;
+    }
+    const unlinked = g.invoices.filter((i) => !ordByInv.get(i.id)).map((i) => i.number);
+    const maybePaid = (open ?? []).filter((p: any) => (ph && p.suggestion?.phone === ph) || Math.abs(+p.amount - total) <= 1)
+      .map((p: any) => ({ payment_id: p.payment_id, amount: +p.amount, paid_at: p.paid_at, vpa: p.vpa }));
+    const st = lastLog.get(g.key);
+    const sent = lastSent.get(g.key);
+    rows.push({
+      key: g.key, customer: g.customer, phone: ph || null, total,
+      invoices: g.invoices.map((i) => ({ id: i.id, number: i.number, date: i.date, balance: i.balance, total: i.total, sales_order_id: ordByInv.get(i.id)?.sales_order_id ?? null })),
+      oldest: g.invoices[0].date, link, unlinked,
+      message: link ? settings.msg_template.replace('{amount}', inr(total)).replace('{link}', link) : null,
+      skip: skipMap.get(g.key) ? { reason: skipMap.get(g.key).reason, by: skipMap.get(g.key).added_by } : null,
+      hold: st && st.action === 'hold' ? { note: st.note, by: st.by_name, at: st.at } : null,
+      last_sent: sent ? { at: sent.at, by: sent.by_name, amount: sent.amount } : null,
+      maybe_paid: maybePaid,
+    });
+  }
+  rows.sort((a, b) => a.oldest.localeCompare(b.oldest) || b.total - a.total);
+  return {
+    today, rows,
+    unmatched: (open ?? []).map((p: any) => ({ payment_id: p.payment_id, paid_at: p.paid_at, amount: +p.amount, vpa: p.vpa, note: p.note, suggestion: p.suggestion })),
+    totals: { customers: rows.length, amount: r2(rows.reduce((t, r) => t + (r.skip ? 0 : r.total), 0)), skipped: rows.filter((r) => r.skip).length },
+  };
+}
+
+// ── make the "pay all" link for one customer (on Copy) ─────────────────
+async function makeLink(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>, key: string) {
+  const s = ctx.s;
+  const invs = [...unpaid.values()].filter((i) => keyOf(i.customer) === key && i.balance > 0);
+  if (!invs.length) return { error: 'Nothing unpaid for this customer in Zoho now' };
+  const total = r2(invs.reduce((t, i) => t + i.balance, 0));
+  const ords = await ordersBy(s, 'zoho_invoice_id', invs.map((i) => i.id));
+  const ph = ords.map((o) => phone10(o.phone)).find(Boolean);
+  if (!ph) return { error: 'No phone on file for this customer' };
+  if (ords.length < invs.length) return { error: `Invoices ${invs.filter((i) => !ords.find((o) => o.zoho_invoice_id === i.id)).map((i) => i.number).join(', ')} have no order, so a link can't cover them`, total };
+  if (!ctx.live) return { dry_run: true, total, phone: ph, message: settings.msg_template.replace('{amount}', inr(total)).replace('{link}', '(link is made here once the panel is live)') };
+
+  // Sync this phone's orders with Zoho first, so the link charges exactly what Zoho says is due.
+  const { data: phoneOrds } = await s.from('orders').select(ORD_COLS).or(`phone.eq.${ph},phone.eq.+91${ph}`).gt('balance_due', 0).not('zoho_invoice_id', 'is', null).gte('invoice_date', '2026-10-27');
+  for (const o of (phoneOrds ?? []) as Ord[]) {
+    const z = unpaid.get(o.zoho_invoice_id!);
+    let bal: number;
+    if (z) bal = z.balance;
+    else { const inv = await zohoInvoice(ctx.token!, o.zoho_invoice_id!); ctx.zohoCalls++; bal = parseFloat(inv.balance ?? '0'); }
+    if (Math.abs(bal - +(o.balance_due ?? 0)) > 0.01) {
+      const upd: Record<string, unknown> = { balance_due: bal };
+      if (bal <= 0) Object.assign(upd, { payment_collected: true, payment_collected_method: 'online', payment_collected_at: new Date().toISOString(), amount_paid: o.invoice_total });
+      await s.from('orders').update(upd).eq('sales_order_id', o.sales_order_id);
+    }
+  }
+  const res = await fetch(`${env('SUPABASE_URL')}/functions/v1/create-storefront-bulk-payment-link`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env('SUPABASE_SERVICE_ROLE_KEY')}`, apikey: env('SUPABASE_SERVICE_ROLE_KEY') },
+    body: JSON.stringify({ phone: ph }),
+  });
+  const d = await res.json();
+  if (!res.ok || !d.bulk) return { error: d.error || 'Could not make a link', total };
+  if (Math.abs(+d.amount - total) > 1) return { error: `Link came out ₹${inr(+d.amount)} but Zoho says ₹${inr(total)}; held`, total, link_amount: d.amount };
+  return { link: d.payment_url, total, message: settings.msg_template.replace('{amount}', inr(total)).replace('{link}', d.payment_url) };
+}
+
+// ── apply an unmatched payment by hand (owner) ─────────────────────────
+async function applyManual(ctx: Ctx, unpaid: Map<string, ZInv>, paymentId: string, invoiceIds: string[]) {
+  const s = ctx.s;
+  const { data: rp } = await s.from('recon_payments').select('*').eq('payment_id', paymentId).maybeSingle();
+  if (!rp) return { error: 'Payment not found' };
+  if (['applied', 'resolved'].includes(rp.outcome)) return { error: 'Already applied' };
+  let left = +rp.amount, applied = 0; const nums: string[] = []; const sos: string[] = [];
+  const ords = await ordersBy(s, 'zoho_invoice_id', invoiceIds);
+  const p = { id: paymentId, created_at: Math.floor(new Date(rp.paid_at).getTime() / 1000) };
+  for (const id of invoiceIds) {
+    const inv = unpaid.get(id); if (!inv) continue;
+    const ord = ords.find((o) => o.zoho_invoice_id === id);
+    const got = await applySlice(ctx, p, inv, left, ord);
+    if (got > 0) { applied = r2(applied + got); left = r2(left - got); nums.push(inv.number); if (ord) sos.push(ord.sales_order_id); }
+    if (left <= 0) break;
+  }
+  if (!applied) return { error: 'Those invoices are not unpaid in Zoho now' };
+  await s.from('recon_payments').update({ outcome: ctx.live ? 'resolved' : rp.outcome, applied_amount: applied, invoice_numbers: nums, sales_order_ids: sos, resolved_by: 'owner', note: (ctx.live ? 'Applied by hand' : 'Dry run: would apply by hand') + ` to ${nums.join(', ')}`, updated_at: new Date().toISOString() }).eq('payment_id', paymentId);
+  return { dry_run: !ctx.live, applied, invoices: nums, left_over: left };
+}
+
+// ── main ────────────────────────────────────────────────────────────────
+Deno.serve(async (req) => {
+  if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
+  const s = db();
+  let runId = 0;
+  try {
+    let body: any = {}; try { body = await req.json(); } catch { /* empty */ }
+    const { data: settings, error: se } = await s.from('recon_settings').select('*').eq('id', 1).single();
+    if (se || !settings) throw new Error('recon_settings missing');
+    const role = await whoIs(s, req, body, settings);
+    const action = body.action || 'refresh';
+    const by = String(body.by || (role === 'system' ? 'system' : role)).slice(0, 40);
+    const ctx: Ctx = { s, live: !!settings.live, zohoCalls: 0, runId: 0 };
+
+    if (action === 'login') return json({ ok: true, role, live: ctx.live });
+
+    if (action === 'mark') {
+      if (!['sent', 'hold', 'unhold'].includes(body.mark)) throw new Error('mark must be sent, hold or unhold');
+      await s.from('reminder_log').insert({ customer_key: body.customer_key, customer_name: body.customer, action: body.mark, amount: body.amount ?? null, invoice_numbers: body.invoice_numbers ?? null, note: (body.note || '').slice(0, 300) || null, by_name: by });
+      return json({ ok: true });
+    }
+    if (action === 'skip' || action === 'unskip') {
+      if (action === 'skip') await s.from('reminder_skip').upsert({ customer_key: body.customer_key, customer_name: body.customer, reason: (body.note || '').slice(0, 200) || null, added_by: by });
+      else await s.from('reminder_skip').delete().eq('customer_key', body.customer_key);
+      await s.from('reminder_log').insert({ customer_key: body.customer_key, customer_name: body.customer, action, note: body.note || null, by_name: by });
+      return json({ ok: true });
+    }
+
+    if (action === 'dismiss') {
+      if (role === 'staff') throw new Error('Only the owner key can dismiss a payment');
+      const { data: rp } = await s.from('recon_payments').select('note').eq('payment_id', body.payment_id).maybeSingle();
+      if (!rp) throw new Error('Payment not found');
+      await s.from('recon_payments').update({ outcome: 'resolved', resolved_by: by, note: `Dismissed by ${by}${body.note ? ': ' + String(body.note).slice(0, 200) : ''} (was: ${rp.note || ''})`, updated_at: new Date().toISOString() }).eq('payment_id', body.payment_id);
+      return json({ ok: true });
+    }
+
+    // Everything below reads Zoho.
+    const { data: run } = await s.from('recon_runs').insert({ trigger: `${action}:${role}`, live: ctx.live }).select('id').single();
+    runId = run?.id ?? 0; ctx.runId = runId;
+    ctx.token = await zohoToken(s);
+    const z = await zohoUnpaid(ctx.token); ctx.zohoCalls += z.calls;
+    const unpaid = new Map(z.list.map((i) => [i.id, i]));
+    let out: any = { live: ctx.live };
+
+    if (action === 'recon' || action === 'refresh') out.recon = await recon(ctx, settings, unpaid);
+    if (action === 'refresh' || action === 'list') out.list = await buildList(ctx, settings, unpaid);
+    if (action === 'make_link') {
+      out = { live: ctx.live, ...(await makeLink(ctx, settings, unpaid, body.customer_key)) };
+      if (out.link) await s.from('reminder_log').insert({ customer_key: body.customer_key, customer_name: body.customer, action: 'link', amount: out.total, note: out.link, by_name: by });
+    }
+    if (action === 'apply') {
+      if (role === 'staff') throw new Error('Only the owner key can apply a payment by hand');
+      out = { live: ctx.live, ...(await applyManual(ctx, unpaid, body.payment_id, body.invoice_ids || [])) };
+    }
+    out.zoho_calls = ctx.zohoCalls;
+    await s.from('recon_runs').update({ finished_at: new Date().toISOString(), summary: { recon: out.recon ?? null, zoho_calls: ctx.zohoCalls, rows: out.list?.rows?.length ?? null } }).eq('id', runId);
+    return json(out);
+  } catch (e: any) {
+    if (runId) await s.from('recon_runs').update({ finished_at: new Date().toISOString(), error: e.message }).eq('id', runId);
+    const status = /PIN|authenticated/.test(e.message) ? 401 : 400;
+    return json({ error: e.message }, status);
+  }
+});

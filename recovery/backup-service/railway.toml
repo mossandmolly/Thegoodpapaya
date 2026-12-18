@@ -1,0 +1,8 @@
+[build]
+builder = "DOCKERFILE"
+dockerfilePath = "Dockerfile"
+
+[deploy]
+# 21:30 UTC = 3:00 AM IST, daily (after the day's orders, before the 3 AM price read finishes)
+cronSchedule = "30 21 * * *"
+restartPolicyType = "NEVER"
