@@ -324,11 +324,16 @@ async function recon(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>) {
   return { window: { from: new Date(from * 1000).toISOString(), to: new Date(to * 1000).toISOString() }, razorpay_calls: calls, payments_read: items.length, captured: captured.length, checked: work.length, counts };
 }
 
+// Invoices dated from this day on are "new": their first link is sent once (yellow until
+// marked sent). Older unpaid invoices are reminders (blue for the day a reminder is sent).
+const NEW_FROM = '2026-12-18';
+
 // ── reminder list ───────────────────────────────────────────────────────
 async function buildList(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>) {
   const s = ctx.s;
   const today = todayIST();
-  const invs = [...unpaid.values()].filter((i) => i.balance > 0 && (settings.include_today || i.date < today));
+  // Every unpaid invoice, today's included (Somya, Dec 18: one list of all unpaid).
+  const invs = [...unpaid.values()].filter((i) => i.balance > 0);
   const ordByInv = new Map((await ordersBy(s, 'zoho_invoice_id', invs.map((i) => i.id))).map((o) => [o.zoho_invoice_id!, o]));
 
   // Group by Zoho customer.
@@ -353,6 +358,13 @@ async function buildList(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>) {
     if (['sent', 'hold', 'unhold'].includes(l.action) && !lastLog.has(l.customer_key)) lastLog.set(l.customer_key, l);
     if (l.action === 'sent' && !lastSent.has(l.customer_key)) lastSent.set(l.customer_key, l);
   }
+  // Invoices whose first link was sent: any "sent" mark that listed the invoice number.
+  // A new invoice (dated NEW_FROM or later) stays "not sent yet" (yellow) until then.
+  const sentInvs = new Set<string>();
+  {
+    const { data: sl } = await s.from('reminder_log').select('invoice_numbers').eq('action', 'sent').gte('at', `${NEW_FROM}T00:00:00+05:30`);
+    for (const l of sl ?? []) for (const n of (l.invoice_numbers || [])) sentInvs.add(String(n));
+  }
   // Payments we couldn't place: flag rows whose phone or total matches one.
   const { data: open } = await s.from('recon_payments').select('payment_id,paid_at,amount,vpa,note,suggestion').eq('outcome', 'unmatched').gte('paid_at', new Date(Date.now() - 14 * 86400e3).toISOString());
 
@@ -374,7 +386,8 @@ async function buildList(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>) {
     const sent = lastSent.get(g.key);
     rows.push({
       key: g.key, customer: g.customer, phone: ph || null, total,
-      invoices: g.invoices.map((i) => ({ id: i.id, number: i.number, date: i.date, balance: i.balance, total: i.total, sales_order_id: ordByInv.get(i.id)?.sales_order_id ?? null })),
+      invoices: g.invoices.map((i) => ({ id: i.id, number: i.number, date: i.date, balance: i.balance, total: i.total, sales_order_id: ordByInv.get(i.id)?.sales_order_id ?? null,
+        is_new: i.date >= NEW_FROM, sent: sentInvs.has(i.number) })),
       oldest: g.invoices[0].date, link, unlinked,
       message: link ? settings.msg_template.replace('{amount}', inr(total)).replace('{link}', link) : null,
       skip: skipMap.get(g.key) ? { reason: skipMap.get(g.key).reason, by: skipMap.get(g.key).added_by } : null,
