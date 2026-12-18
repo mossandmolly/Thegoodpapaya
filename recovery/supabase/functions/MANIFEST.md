@@ -151,3 +151,4 @@ Names only (read via Deno.env.get or an env() wrapper). SUPABASE_URL and SUPABAS
 
 ## Added 18 Dec 2026
 - accounts-recon (live version 2, verify_jwt = false): Rohit's accounts panel back end. Copied from `recovery/accounts-panel/supabase/functions/accounts-recon/`. Deploy with `--no-verify-jwt`. That makes 55 live functions; seven need `--no-verify-jwt`.
+- accounts-invoice-dates (version 1, verify_jwt = false): read-only helper for the panel's Payments recorded tab. POST {pin|key, numbers[]} returns {dates:{number:"YYYY-MM-DD"}} from orders.invoice_date, falling back to invoice_line_items. Checks the PIN or owner key against recon_settings. Deploy with `--no-verify-jwt`. That makes 56 live functions; eight need `--no-verify-jwt`.

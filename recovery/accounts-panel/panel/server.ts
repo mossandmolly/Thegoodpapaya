@@ -484,9 +484,27 @@ function loadRec() {
   var b = $("rgo"); b.disabled = true; b.textContent = "Checking…";
   $("rsum").textContent = t >= todayIST() ? "Checking Razorpay and Zoho for new payments…" : "Loading…";
   api({ action: "recorded", from: f, to: t }).then(function (j) {
-    S.rec = j; renderRec(); stepBtns();
+    S.rec = j; renderRec(); stepBtns(); loadInvDates(j);
   }).catch(function (e) { $("rsum").textContent = "Could not load: " + e.message; })
     .then(function () { b.disabled = false; b.textContent = "Show"; });
+}
+// Invoice dates for Payments recorded: one invoice shows its date, several show "Multiple".
+var INVD = {};
+function loadInvDates(j) {
+  var want = [];
+  (j.rows || []).forEach(function (p) { var n = p.invoice_numbers || []; if (n.length === 1 && !(n[0] in INVD)) want.push(n[0]); });
+  if (!want.length) return;
+  var b = { numbers: want }; if (S.key) b.key = S.key; else b.pin = S.pin;
+  fetch(API.replace("accounts-recon", "accounts-invoice-dates"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) })
+    .then(function (r) { return r.json(); })
+    .then(function (d) { if (!d || !d.dates) return; want.forEach(function (n) { INVD[n] = d.dates[n] || ""; }); if (S.rec === j) renderRec(); })
+    .catch(function () {});
+}
+function invDate(p) {
+  var n = p.invoice_numbers || [];
+  if (n.length > 1) return "Multiple";
+  if (n.length === 1) return INVD[n[0]] ? dm(INVD[n[0]]) : "";
+  return "";
 }
 function addDays(day, n) { return new Date(Date.parse(day + "T00:00:00Z") + n * 86400000).toISOString().slice(0, 10); }
 function stepRec(dir) {
@@ -524,15 +542,15 @@ function renderRec() {
     var on = S.rsort.k === key;
     return '<th' + (cls ? ' class="' + cls + '"' : "") + '><button data-rsort="' + key + '">' + label + (on ? (S.rsort.d > 0 ? " ▲" : " ▼") : "") + "</button></th>";
   }
-  var html = "<tr>" + th("name", "Customer") + th("time", "Paid") + th("amt", "Amount", "num") + "<th>Invoice</th><th>How recorded</th></tr>";
+  var html = "<tr>" + th("name", "Customer") + th("time", "Paid") + th("amt", "Amount", "num") + "<th>Invoice</th><th>Invoice date</th><th>How recorded</th></tr>";
   rows.forEach(function (p) {
     var h = howLabel(p);
     html += '<tr><td><div class="nm">' + esc(recName(p)) + "</div>" + (p.customer && p.vpa ? '<div class="muted">' + esc(p.vpa) + "</div>" : "") +
       "</td><td>" + esc(istTime(p.paid_at)) + '<div class="muted">' + esc(KIND[p.kind] || p.kind || "") + '</div></td><td class="num">' + rupee(p.amount) +
-      "</td><td>" + esc((p.invoice_numbers || []).join(", ") || "") + '</td><td><span class="dot ' + h[1] + '">' + esc(h[0]) + "</span>" +
+      "</td><td>" + esc((p.invoice_numbers || []).join(", ") || "") + "</td><td>" + esc(invDate(p)) + '</td><td><span class="dot ' + h[1] + '">' + esc(h[0]) + "</span>" +
       ((p.outcome === "applied" || p.outcome === "resolved" || p.outcome === "marked_paid" || p.outcome === "unmatched" || p.outcome === "error") && p.note ? '<div class="muted">' + esc(p.note || "") + "</div>" : "") + "</td></tr>";
   });
-  if (!rows.length) html += '<tr><td colspan="5" class="muted">Nothing here.</td></tr>';
+  if (!rows.length) html += '<tr><td colspan="6" class="muted">Nothing here.</td></tr>';
   $("rec").innerHTML = html;
 }
 
