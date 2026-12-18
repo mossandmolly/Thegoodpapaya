@@ -377,11 +377,11 @@ function render() {
     var n = +b.getAttribute("data-age"), st = ageStats(openRows, n);
     b.classList.toggle("on", n === S.age);
     b.innerHTML = '<span class="lg">' + AGE_LABEL[n] + "<small>" + st.c + (st.c === 1 ? " customer · " : " customers · ") + st.i + (st.i === 1 ? " invoice · " : " invoices · ") + rupee(Math.round(st.amt)) + "</small></span>" +
-      '<span class="sm">' + AGE_SHORT[n] + "<small>" + st.c + " · " + kRupee(st.amt) + "</small></span>";
+      '<span class="sm">' + AGE_SHORT[n] + "<small>" + st.c + (st.c === 1 ? " customer · " : " customers · ") + st.i + (st.i === 1 ? " invoice · " : " invoices · ") + kRupee(st.amt) + "</small></span>";
   });
   $("sum").innerHTML = '<span class="lg">' + esc(counts.open + (counts.open === 1 ? " customer · " : " customers · ") + ninv + (ninv === 1 ? " invoice · " : " invoices · ") + rupee(Math.round(amt.open)) + " due. " +
     ny + " new to send (yellow), " + nb + " reminder" + (nb === 1 ? "" : "s") + " sent today (blue). Tab counts are customers.") + "</span>" +
-    '<span class="sm">' + esc(rupee(Math.round(amt.open)) + " due · " + ny + " new to send · " + nb + " sent today") + "</span>";
+    '<span class="sm">' + esc(counts.open + (counts.open === 1 ? " customer · " : " customers · ") + ninv + (ninv === 1 ? " invoice · " : " invoices · ") + rupee(Math.round(amt.open)) + " due · " + ny + " new to send · " + nb + " sent today") + "</span>";
   var vis = sortRows(d.rows.filter(function (r) {
     var s = state(r);
     if (s !== S.tab) return false;
