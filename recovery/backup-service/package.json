@@ -1,0 +1,7 @@
+{
+  "name": "goodpapaya-backup",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node backup.mjs" },
+  "dependencies": { "aws4fetch": "1.0.20" }
+}
