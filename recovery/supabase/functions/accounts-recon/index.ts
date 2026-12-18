@@ -403,6 +403,16 @@ async function makeLink(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>, key:
   if (ords.length < invs.length) return { error: `Invoices ${invs.filter((i) => !ords.find((o) => o.zoho_invoice_id === i.id)).map((i) => i.number).join(', ')} have no order, so a link can't cover them`, total };
   if (!ctx.live) return { dry_run: true, total, phone: ph, message: settings.msg_template.replace('{amount}', inr(total)).replace('{link}', '(link is made here once the panel is live)') };
 
+  // The website finds invoices by the exact phone text on their line items. A phone saved
+  // as "+91 83780 97493" (spaces) is missed, so write these invoices' phones as 10 digits.
+  const invIds = invs.map((i) => i.id);
+  const { data: lines } = await s.from('invoice_line_items').select('id,phone_number').in('zoho_invoice_id', invIds);
+  const odd = (lines ?? []).filter((l: any) => phone10(l.phone_number) === ph && l.phone_number !== ph && l.phone_number !== `+91${ph}`).map((l: any) => l.id);
+  if (odd.length) await s.from('invoice_line_items').update({ phone_number: ph }).in('id', odd);
+  const oddOrd = ords.filter((o) => phone10(o.phone) === ph && o.phone !== ph && o.phone !== `+91${ph}`).map((o) => o.sales_order_id);
+  if (oddOrd.length) await s.from('orders').update({ phone: ph }).in('sales_order_id', oddOrd);
+  const noPh = (lines ?? []).filter((l: any) => !phone10(l.phone_number)).length;
+
   // Sync this phone's orders with Zoho first, so the link charges exactly what Zoho says is due.
   const { data: phoneOrds } = await s.from('orders').select(ORD_COLS).or(`phone.eq.${ph},phone.eq.+91${ph}`).gt('balance_due', 0).not('zoho_invoice_id', 'is', null).gte('invoice_date', '2026-10-27');
   for (const o of (phoneOrds ?? []) as Ord[]) {
@@ -416,13 +426,20 @@ async function makeLink(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>, key:
       await s.from('orders').update(upd).eq('sales_order_id', o.sales_order_id);
     }
   }
-  const res = await fetch(`${env('SUPABASE_URL')}/functions/v1/create-storefront-bulk-payment-link`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env('SUPABASE_SERVICE_ROLE_KEY')}`, apikey: env('SUPABASE_SERVICE_ROLE_KEY') },
-    body: JSON.stringify({ phone: ph }),
-  });
-  const d = await res.json();
-  if (!res.ok || !d.bulk) return { error: d.error || 'Could not make a link', total };
-  if (Math.abs(+d.amount - total) > 1) return { error: `Link came out ₹${inr(+d.amount)} but Zoho says ₹${inr(total)}; held`, total, link_amount: d.amount };
+  let res: Response, d: any;
+  try {
+    res = await fetch(`${env('SUPABASE_URL')}/functions/v1/create-storefront-bulk-payment-link`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env('SUPABASE_SERVICE_ROLE_KEY')}`, apikey: env('SUPABASE_SERVICE_ROLE_KEY') },
+      body: JSON.stringify({ phone: ph }),
+    });
+    d = await res.json();
+  } catch (e) { return { error: `The link maker didn't answer (${(e as Error).message}). Try again in a minute.`, total }; }
+  if (!res.ok) return { error: `Razorpay or the link maker refused: ${d?.error || 'error ' + res.status}`, total };
+  if (!d.bulk) return { error: `The website finds no unpaid invoice under phone ${ph}` + (noPh ? ' (the invoice has no phone saved on its lines)' : '') + `, so no link was made. Zoho shows ₹${inr(total)} due on ${invs.map((i) => i.number).join(', ')}.`, total };
+  if (Math.abs(+d.amount - total) > 1) {
+    const extra = (d.sales_order_ids || []).filter((so: string) => !ords.find((o) => o.sales_order_id === so));
+    return { error: `The link came out ₹${inr(+d.amount)} but Zoho says ₹${inr(total)} is due, so it isn't shown here.` + (extra.length ? ` The website still counts ${extra.join(', ')} as unpaid; mark those paid first if Zoho shows them paid.` : '') + ' Press Make pay link again after that.', total, link_amount: d.amount };
+  }
   return { link: d.payment_url, total, message: settings.msg_template.replace('{amount}', inr(total)).replace('{link}', d.payment_url) };
 }
 
