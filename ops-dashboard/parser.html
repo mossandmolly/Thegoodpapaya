@@ -378,6 +378,35 @@ body{font-family:'DM Sans',system-ui,sans-serif;background:#ffffff;color:#2b2320
 .add-row input{flex:1;background:#ffffff;border:1px solid #eee0d0;border-radius:8px;padding:8px 10px;color:#2b2320;font-size:12px;font-family:inherit}
 .add-row input::placeholder{color:#8a7a6a}
 .add-row button{background:#e8720c;color:#ffffff;border:none;border-radius:8px;padding:8px 12px;font-size:12px;cursor:pointer;font-weight:600;font-family:inherit;white-space:nowrap}
+/* ── Bag check alert (Dec 21 2026) ── Order overview highlights bags a store
+   manager should double check by hand: the customer got a replacement in
+   their last 5 orders, or the bag holds an often-replaced item. Blocks
+   nothing; the bag blinks once something flagged in it is packed, until
+   someone taps "Bag checked". */
+@keyframes bc-blink{0%,100%{background:#ffe1e1;box-shadow:0 0 0 3px rgba(226,59,59,0.35)}50%{background:#ffffff;box-shadow:0 0 0 0 rgba(226,59,59,0)}}
+.bc-bell{background:#fdf8f3;border:1px solid #eee0d0;color:#2b2320;border-radius:14px;padding:4px 10px;font-size:13px;font-weight:700;cursor:pointer;font-family:inherit;white-space:nowrap}
+.bc-bell.hidden{display:none}
+.bc-bell.bc-alerting{border-color:#e23b3b;color:#b42318;animation:bc-blink 1s infinite}
+.bc-bell .bc-count{display:inline-block;min-width:18px;padding:0 5px;border-radius:9px;background:#8a7a6a;color:#fff;font-size:11px;margin-left:4px;line-height:18px;text-align:center}
+.bc-bell.bc-alerting .bc-count{background:#e23b3b}
+.order-row.bag-check{border:2px solid #b42318;background:#fff6f5}
+.status-pills .filter-pill.bc-filter-pill,.filter-pill.bc-filter-pill{background:#b42318;color:#fff;font-weight:800;border-color:#b42318}
+.status-pills .filter-pill.bc-filter-pill.active{background:#7a1610;border-color:#7a1610;box-shadow:0 0 0 2px #fde7e5}
+.status-pills .filter-pill.bc-filter-pill.bc-filter-due:not(.active){animation:bc-blink 1s infinite;color:#b42318}
+.order-row.bag-check.bag-check-due{animation:bc-blink 1s infinite}
+.bag-check-badge{display:inline-block;border-radius:12px;padding:2px 9px;font-size:10px;font-weight:800;letter-spacing:0.3px;vertical-align:middle;color:#fff;background:#b42318}
+.bag-check-badge.bc-done{background:#2f7d32}
+.bag-check-note{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;justify-content:space-between;margin-top:6px;padding:6px 8px;border-radius:6px;background:#fde7e5;color:#7a2a22;font-size:11px;line-height:1.4}
+.bag-check-note b{color:#b42318}
+.bc-check-btn{background:#2f7d32;color:#fff;border:none;border-radius:8px;padding:6px 10px;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit;white-space:nowrap}
+.bc-checked{color:#2f7d32;font-weight:700}
+.item-pill .bc-item-flag{font-size:10px}
+#bc-modal .modal-box{max-width:520px;max-height:85vh;display:flex;flex-direction:column}
+#bc-list{overflow-y:auto;flex:1 1 auto;min-height:0}
+.bc-row{display:flex;gap:10px;align-items:flex-start;justify-content:space-between;padding:10px 0;border-bottom:1px solid #f5efe4;font-size:13px;color:#2b2320;line-height:1.4}
+.bc-row-why{font-size:11px;color:#b42318;font-weight:600}
+.bc-row-meta{font-size:11px;color:#8a7a6a}
+.bc-section{font-size:11px;text-transform:uppercase;letter-spacing:0.5px;color:#8a7a6a;margin:10px 0 2px}
 .modal-overlay{position:fixed;inset:0;background:rgba(43,35,32,0.4);display:flex;align-items:center;justify-content:center;padding:20px;z-index:100}
 .modal-overlay.hidden{display:none}
 .modal-box{background:#ffffff;border-radius:12px;padding:20px;width:100%;max-width:340px;box-shadow:0 8px 30px rgba(43,35,32,0.2)}
@@ -733,6 +762,7 @@ body{font-family:'DM Sans',system-ui,sans-serif;background:#ffffff;color:#2b2320
     <button class="header-btn" onclick="switchTab('live')" id="tab-live">📡 Live</button>
     <button class="header-btn" onclick="switchTab('config')">⚙️ Config</button>
     <button class="header-btn" onclick="switchTab('images')" id="tab-images">🖼 Images</button>
+    <button class="bc-bell hidden" id="bc-bell" onclick="openBagChecks()" title="Bags to double check">🔔<span class="bc-count" id="bc-count">0</span></button>
     <a class="signout-link" onclick="hardRefresh()" title="Force-reload the latest deployed version — use this if something looks off after an update">🔄 Refresh</a>
     <a class="signout-link" onclick="signOut()">Sign out</a>
   </div>
@@ -1150,6 +1180,17 @@ Banana, 15, 450"></textarea>
      riderName/RIDER_NAME_KEY as everywhere else (Flat/Trip, Delivery,
      packed_by attribution) — this just adds a pick-from-list entry point
      instead of the free-text changeRiderName() prompt. -->
+<!-- BAG CHECK MODAL — opened from the 🔔 in the header. -->
+<div class="modal-overlay hidden" id="bc-modal">
+  <div class="modal-box">
+    <h3>🔔 Bags to double check</h3>
+    <div id="bc-list"></div>
+    <div class="modal-actions">
+      <button class="btn-sec" onclick="closeBagChecks()" style="margin-bottom:0">Close</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal-overlay hidden" id="pk-identity-modal">
   <div class="modal-box">
     <h3>Who's packing?</h3>
@@ -1992,6 +2033,7 @@ async function initAppAfterLogin(){
     // the Live tab first.
     loadLiveView();
     setInterval(loadLiveView,20000);
+    startBagChecks();
   }
 
   document.getElementById('app').classList.remove('hidden');
@@ -4225,6 +4267,149 @@ async function toggleAtCapacity(on){
   document.getElementById('at-capacity-bar')?.classList.toggle('active',on);
 }
 
+// ── Bag check alert (Dec 21 2026, Somya's ask) ──────────────────────────────
+// packing_check_flags (migration 189) returns every item on a day's orders
+// that needs a second look: the customer got a replacement in any of their
+// last 5 orders, and/or the item got 4+ replacements in the last 10 days
+// (Dec 21: Nagpur orange, custard apple). Order overview outlines those
+// bags in red; once anything flagged in a bag is packed and nobody has
+// tapped "Bag checked", the bag and the 🔔 in the header blink. Purely a
+// prompt for the store manager's manual check: packing, invoicing and OFD
+// are never blocked. "Bag checked" is shared across devices
+// (packing_check_acks, one row per order).
+let bagCheckBySoid={};      // soid -> bag, for the day Order overview shows
+let bagCheckTodayBags=[];   // CALENDAR_TODAY's bags, drive the header bell
+let bagCheckTimer=null;
+function bcIsPacked(status){return(ITEM_STATUS_RANK[status]??-1)>=ITEM_STATUS_RANK.packed;}
+function bcBagsFromRows(rows){
+  const by={};
+  (rows||[]).forEach(r=>{
+    const b=by[r.sales_order_id]||(by[r.sales_order_id]={soid:r.sales_order_id,customer:r.customer_name,custReason:null,items:[],checkedBy:r.checked_by,checkedAt:r.checked_at,packed:false,lastPackedAt:null});
+    if(r.customer_flag)b.custReason=r.customer_reason;
+    if(r.item_flag)b.items.push({name:r.item_name,reason:r.item_reason,id:r.order_item_id});
+    if(bcIsPacked(r.status)){b.packed=true;if(r.packed_at&&(!b.lastPackedAt||r.packed_at>b.lastPackedAt))b.lastPackedAt=r.packed_at;}
+  });
+  return Object.values(by);
+}
+function bcReasons(b){
+  const out=[];
+  if(b.custReason)out.push('Replacement in last 5 orders: '+b.custReason);
+  b.items.forEach(i=>out.push(i.name+' is often replaced ('+i.reason+')'));
+  return out;
+}
+// Packed state from the order's own freshly-loaded items when we have them
+// (Order overview), else from the flags rows (header bell).
+function bcBagPacked(b,order){
+  if(!order)return b.packed;
+  const flaggedIds=new Set(b.items.map(i=>i.id));
+  return activeItems(order).some(i=>(b.custReason||flaggedIds.has(i.id))&&bcIsPacked(i.status))||b.packed;
+}
+function bagCheckNoteHtml(order){
+  const b=bagCheckBySoid[order.soid];
+  if(!b||order.orderStatus==='cancelled')return'';
+  const packed=bcBagPacked(b,order);
+  return '<div class="bag-check-note" onclick="event.stopPropagation()"><span><b>🔍 Check this bag</b> · '+bcReasons(b).map(escH).join(' · ')+'</span>'+
+    (b.checkedAt?'<span class="bc-checked">✓ Checked by '+escH(b.checkedBy||'someone')+' at '+escH(formatOrderTime(b.checkedAt)||'')+'</span>'
+      :(packed?'<button class="bc-check-btn" onclick="ackBagCheck(\''+order.soid+'\')">✓ Bag checked</button>':'<span class="bc-row-meta">Not packed yet</span>'))+
+  '</div>';
+}
+function bagCheckRowClass(order){
+  const b=bagCheckBySoid[order.soid];
+  if(!b||order.orderStatus==='cancelled')return'';
+  return ' bag-check'+(!b.checkedAt&&bcBagPacked(b,order)?' bag-check-due':'');
+}
+function bagCheckBadgeHtml(order){
+  const b=bagCheckBySoid[order.soid];
+  if(!b||order.orderStatus==='cancelled')return'';
+  return b.checkedAt?' <span class="bag-check-badge bc-done">✓ BAG CHECKED</span>':' <span class="bag-check-badge">🔍 CHECK BAG</span>';
+}
+function bagCheckItemFlag(item){
+  const b=bagCheckBySoid[item.sales_order_id];
+  return b&&b.items.some(i=>i.id===item.id)?'<span class="bc-item-flag" title="Often replaced — check it">🔍</span> ':'';
+}
+// Often-replaced item rule: flag an item with this many replacements or
+// more in the last 10 days. null = customers only (Somya's pick, 21 Dec;
+// set 4 to add Nagpur orange / custard apple).
+const BAG_CHECK_ITEM_MIN_REPLACEMENTS=null;
+async function fetchBagCheckRows(date){
+  const{data,error}=await sb.rpc('packing_check_flags',{p_date:date,p_min_replacements:BAG_CHECK_ITEM_MIN_REPLACEMENTS??100000});
+  if(error){console.error('packing_check_flags failed',error);return null;}
+  return data||[];
+}
+async function refreshBagChecks(opts){
+  if(isDeliveryRole||isBuyerRole)return;
+  const dates=[CALENDAR_TODAY];
+  if(typeof viewDate!=='undefined'&&viewDate&&viewDate!==CALENDAR_TODAY)dates.push(viewDate);
+  const results=await Promise.all(dates.map(fetchBagCheckRows));
+  if(results[0])bagCheckTodayBags=bcBagsFromRows(results[0]);
+  const viewRows=dates.length>1?results[1]:results[0];
+  if(viewRows){
+    const sig=()=>Object.values(bagCheckBySoid).map(b=>b.soid+':'+(b.checkedAt||'')+':'+b.packed+':'+(b.custReason||'')+':'+b.items.map(i=>i.id).join(',')).sort().join('|');
+    const before=sig();
+    bagCheckBySoid={};
+    bcBagsFromRows(viewRows).forEach(b=>{bagCheckBySoid[b.soid]=b;});
+    // Redraw Order overview only when a flag, a packed state or a "Bag
+    // checked" changed, it's the tab on screen, and nobody is typing in it.
+    const panel=document.getElementById('panel-today');
+    const ae=document.activeElement;
+    const typing=ae&&/^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)&&panel&&panel.contains(ae);
+    if(!(opts&&opts.noRender)&&!typing&&before!==sig()&&panel&&panel.classList.contains('active')&&typeof renderOrdersList==='function')renderOrdersList();
+  }
+  renderBagCheckBell();
+  if(!document.getElementById('bc-modal').classList.contains('hidden'))renderBagCheckList();
+}
+function renderBagCheckBell(){
+  const bell=document.getElementById('bc-bell');
+  if(!bell)return;
+  const packed=bagCheckTodayBags.filter(b=>b.packed);
+  const due=packed.filter(b=>!b.checkedAt);
+  bell.classList.toggle('hidden',!packed.length);
+  bell.classList.toggle('bc-alerting',due.length>0);
+  document.getElementById('bc-count').textContent=due.length||packed.length;
+  bell.title=due.length?due.length+' packed bag'+(due.length!==1?'s':'')+' to double check':'All flagged packed bags checked';
+}
+function openBagChecks(){
+  document.getElementById('bc-modal').classList.remove('hidden');
+  renderBagCheckList();
+  refreshBagChecks();
+}
+function closeBagChecks(){document.getElementById('bc-modal').classList.add('hidden');}
+function bagCheckRowHtml(b){
+  return '<div class="bc-row"><div><b>'+escH(b.customer||b.soid)+'</b>'+
+      '<div class="bc-row-why">'+bcReasons(b).map(escH).join('<br>')+'</div>'+
+      '<div class="bc-row-meta">'+(b.lastPackedAt?'Packed at '+escH(formatOrderTime(b.lastPackedAt)||''):'Packing started')+
+        (b.checkedAt?' · ✓ checked by '+escH(b.checkedBy||'someone')+' at '+escH(formatOrderTime(b.checkedAt)||''):'')+'</div>'+
+    '</div>'+(b.checkedAt?'':'<button class="bc-check-btn" onclick="ackBagCheck(\''+b.soid+'\')">✓ Bag checked</button>')+
+  '</div>';
+}
+function renderBagCheckList(){
+  const list=document.getElementById('bc-list');
+  const packed=bagCheckTodayBags.filter(b=>b.packed);
+  const due=packed.filter(b=>!b.checkedAt);
+  const done=packed.filter(b=>b.checkedAt).sort((a,b)=>new Date(b.checkedAt)-new Date(a.checkedAt));
+  const waiting=bagCheckTodayBags.length-packed.length;
+  list.innerHTML=
+    (due.length?'<div class="bc-section">To check ('+due.length+')</div>'+due.map(bagCheckRowHtml).join(''):'<div class="to-empty">No packed bag waiting to be checked ✓</div>')+
+    (done.length?'<div class="bc-section">Checked today ('+done.length+')</div>'+done.map(bagCheckRowHtml).join(''):'')+
+    (waiting?'<div class="bc-row-meta" style="margin-top:10px">'+waiting+' more flagged bag'+(waiting!==1?'s are':' is')+' not packed yet.</div>':'');
+}
+async function ackBagCheck(soid){
+  const who=riderName||(await sb.auth.getSession()).data?.session?.user?.email||null;
+  const stamp=new Date().toISOString();
+  const{error}=await sb.from('packing_check_acks').upsert({sales_order_id:soid,checked_by:who,checked_at:stamp});
+  if(error){uxAlert('Could not save: '+error.message);return;}
+  [bagCheckBySoid[soid],...bagCheckTodayBags.filter(b=>b.soid===soid)].forEach(b=>{if(b){b.checkedBy=who;b.checkedAt=stamp;}});
+  renderBagCheckBell();
+  if(!document.getElementById('bc-modal').classList.contains('hidden'))renderBagCheckList();
+  const panel=document.getElementById('panel-today');
+  if(panel&&panel.classList.contains('active'))renderOrdersList();
+}
+function startBagChecks(){
+  if(isDeliveryRole||isBuyerRole||bagCheckTimer)return;
+  refreshBagChecks();
+  bagCheckTimer=setInterval(refreshBagChecks,30000);
+}
+
 async function loadTodaysOrders(){
   const list=document.getElementById('to-list');
   const tomorrowDate=addDays(CALENDAR_TODAY,1);
@@ -4242,6 +4427,7 @@ async function loadTodaysOrders(){
     fetchAllCustomerLookupByDatePrefix(viewDate),
     loadCatalogSyncBanner().catch(e=>console.error('Could not load catalog sync status',e)),
     loadAtCapacityBar().catch(e=>console.error('Could not load at-capacity flag',e)),
+    refreshBagChecks({noRender:true}).catch(e=>console.error('Could not load bag checks',e)),
   ]);
   if(error){list.innerHTML='<div class="to-empty">'+escH(error.message)+'</div>';return;}
 
@@ -4534,6 +4720,7 @@ function renderOrdersList(){
           (!cancelled&&fullyInvoiced?deliveryStatusBadgeHtml(order.deliveryStatus,order.deliveredAt):'')+
           (!cancelled&&order.invoiceDownloadedAt?' <span class="invoice-downloaded-badge" title="Invoice downloaded '+escH(new Date(order.invoiceDownloadedAt).toLocaleString())+'">✓ downloaded</span>':'')+
           (replacementOnly?' <span class="replacement-only-badge" title="Every item on this order is a replacement">🔁 Replacement only</span>':'')+
+          bagCheckBadgeHtml(order)+
           (!cancelled&&orderHasPendingReview(order)?' <span class="order-status-badge" style="background:#e6c927;color:#3a2e00" title="Created by the WhatsApp listener — needs review">💬 PENDING REVIEW</span>':'');
 
         // "Packed" here means reached at least the packed stage (packed,
@@ -4549,7 +4736,7 @@ function renderOrdersList(){
         // isn't a wall of expanded cards until you actually need one.
         const expandedOv=expandedOverviewOrders.has(order.soid);
         if(!expandedOv){
-          return runHeaderHtml+'<div class="order-row'+(cancelled?' order-cancelled':'')+(order.isPickup?' pickup-order':'')+(!cancelled&&isLeftoverOrder(order)?' leftover-order':'')+runMemberClass+' dv-collapsed-card">'+
+          return runHeaderHtml+'<div class="order-row'+(cancelled?' order-cancelled':'')+(order.isPickup?' pickup-order':'')+(!cancelled&&isLeftoverOrder(order)?' leftover-order':'')+runMemberClass+bagCheckRowClass(order)+' dv-collapsed-card">'+
             '<div class="dv-card-header" onclick="toggleOverviewOrderExpanded(\''+order.soid+'\')">'+
               '<span class="or-cust">'+
                 '<span onclick="event.stopPropagation()">'+checkboxHtml+'</span>'+
@@ -4565,10 +4752,11 @@ function renderOrdersList(){
                 '<span class="dv-expand-caret">▸</span>'+
               '</span>'+
             '</div>'+
+            bagCheckNoteHtml(order)+
           '</div>';
         }
 
-        return runHeaderHtml+'<div class="order-row'+(cancelled?' order-cancelled':'')+(order.isPickup?' pickup-order':'')+(!cancelled&&isLeftoverOrder(order)?' leftover-order':'')+runMemberClass+'">'+
+        return runHeaderHtml+'<div class="order-row'+(cancelled?' order-cancelled':'')+(order.isPickup?' pickup-order':'')+(!cancelled&&isLeftoverOrder(order)?' leftover-order':'')+runMemberClass+bagCheckRowClass(order)+'">'+
           '<div class="dv-card-header" onclick="toggleOverviewOrderExpanded(\''+order.soid+'\')"><span class="or-cust">'+
             '<span onclick="event.stopPropagation()">'+checkboxHtml+'</span>'+
             escH(order.customer)+
@@ -4587,6 +4775,7 @@ function renderOrdersList(){
             '<span class="dv-expand-caret">▾</span>'+
           '</span>'+
           '</div>'+
+          bagCheckNoteHtml(order)+
           // Delivery-related notes (aggregated from item.delivery_instructions,
           // same as the Delivery tab's own note block) right under the
           // customer name — so this doesn't require switching tabs to see.
@@ -4609,6 +4798,7 @@ function renderOrdersList(){
               (dupIds.has(item.id)?'<span class="dup-badge">DUPLICATE</span> ':'')+
               (item.pending_review?'<span class="cf-badge" style="background:#fff3b0;color:#8a6d00" title="From WhatsApp — needs review">REVIEW</span> ':'')+
               (mismatch?'<span class="dup-badge" style="background:#b3261e">⚠ QTY</span> ':'')+
+              bagCheckItemFlag(item)+
               escH(item.item_name)+' × '+item.requested_quantity+
               (item.pending_review?'<button class="pill-x" style="color:#2d6b2d" onclick="event.stopPropagation();approvePendingReviewItem(\''+item.id+'\')" title="Approve">✓</button>':'')+
               (itemCancelled?'':'<button class="pill-x" onclick="event.stopPropagation();deleteItem(\''+item.id+'\')" title="Remove">✕</button>')+
@@ -6675,7 +6865,20 @@ let overviewPendingVerificationOnly=false;
 // useful axis (which orders have ANY deadline constraint at all).
 let overviewDeadlineOnly=false;
 
+// Bag check filter (Dec 21 2026): only the bags a store manager should
+// double check — see the Bag check alert block near loadTodaysOrders.
+let overviewBagCheckOnly=false;
+function orderNeedsBagCheck(order){
+  const soid=order.soid||(order.items&&order.items[0]&&order.items[0].sales_order_id);
+  return !!(soid&&bagCheckBySoid[soid]&&order.orderStatus!=='cancelled');
+}
+function toggleOverviewBagCheckFilter(){
+  overviewBagCheckOnly=!overviewBagCheckOnly;
+  renderOrdersList();
+}
+
 function orderMatchesOverviewFilter(order){
+  if(overviewBagCheckOnly&&!orderNeedsBagCheck(order))return false;
   if(overviewRefundedOnly&&!order.paymentRefunded)return false;
   if(overviewPendingVerificationOnly&&!order.paymentPendingVerification)return false;
   if(overviewPendingReviewOnly&&!orderHasPendingReview(order))return false;
@@ -6798,6 +7001,8 @@ function renderOverviewSummaryPills(tripInfo){
   const pendingVerification=orders.filter(o=>o.paymentPendingVerification).length;
   const withDeadline=orders.filter(o=>o.deliverBy||o.deliverAfter).length;
   const withSelfCancelled=orders.filter(orderHasSelfCancelledItem).length;
+  const bagCheckOrders=orders.filter(orderNeedsBagCheck);
+  const bagCheckDue=bagCheckOrders.filter(o=>{const b=bagCheckBySoid[o.items[0].sales_order_id];return b&&!b.checkedAt&&bcBagPacked(b,o);}).length;
   const pills=[
     {key:'all',label:'All',count:total},
     {key:'inprogress',label:'Open/Packed',count:inprogress},
@@ -6811,6 +7016,7 @@ function renderOverviewSummaryPills(tripInfo){
   document.getElementById('to-summary-pills').innerHTML=
   (refunded?'<span class="filter-pill'+(overviewRefundedOnly?' active':'')+'" style="background:#b3261e;color:#fff;font-weight:800" onclick="toggleOverviewRefundedFilter()">⚠️ REFUNDED ('+refunded+')</span>':'')+
   (pendingVerification?'<span class="filter-pill'+(overviewPendingVerificationOnly?' active':'')+'" style="background:#f0c030;color:#3a2e00;font-weight:800" onclick="toggleOverviewPendingVerificationFilter()">⏳ PENDING VERIFICATION ('+pendingVerification+')</span>':'')+
+  (bagCheckOrders.length||overviewBagCheckOnly?'<span class="filter-pill bc-filter-pill'+(overviewBagCheckOnly?' active':'')+(bagCheckDue?' bc-filter-due':'')+'" onclick="toggleOverviewBagCheckFilter()" title="Only the bags to double check">🔍 Check bag ('+bagCheckOrders.length+(bagCheckDue?' · '+bagCheckDue+' packed':'')+')</span>':'')+
   pills.map(p=>
     '<span class="filter-pill'+(toOverviewFilter===p.key?' active':'')+'" onclick="setOverviewFilter(\''+p.key+'\')">'+escH(p.label)+' ('+p.count+')</span>'
   ).join('')+
