@@ -68,6 +68,8 @@ const PAGE = String.raw`<!DOCTYPE html>
   .f-a { background:#fff1d6; color:#7a4b00; } .f-g { background:#e3f4e8; color:#145c2b; } .f-r { background:#fde7e5; color:#8a1c14; } .f-m { background:#eee; color:#444; } .f-y { background:#fff3c4; color:#6b5200; } .f-b { background:#dde9fb; color:#1a3f7a; }
   textarea.msg { width:100%; min-height:74px; margin:6px 0; background:#fafafa; resize:vertical; }
   .acts { display:flex; gap:6px; flex-wrap:wrap; }
+  label.instr { display:flex; flex-direction:column; gap:3px; margin-top:8px; }
+  label.instr input { width:100%; box-sizing:border-box; padding:7px 8px; font-size:14px; }
   #login { max-width:340px; margin:60px auto; background:#fff; border:1px solid var(--b); border-radius:12px; padding:18px; }
   #login input { width:100%; margin:6px 0 10px; }
   .err { color:var(--r); font-size:14px; min-height:18px; }
@@ -894,6 +896,7 @@ function cardHtml(c, i) {
   });
   h += '</table><button class="mini" data-a="addline">Add a line</button></div></div>';
   h += '<div class="bar" style="margin-top:8px"><label class="muted">Delivery date <input type="date" data-f="date" min="' + esc(todayIST()) + '" value="' + esc(cardDate(c)) + '"></label><label class="muted">Deliver by <input type="time" data-f="by" value="' + esc((c.deliver_by || "").slice(0, 5)) + '"></label><label class="muted">Not before <input type="time" data-f="after" value="' + esc((c.deliver_after || "").slice(0, 5)) + '"></label></div>';
+  h += '<label class="muted instr">Delivery instructions <input data-f="instr" maxlength="300" placeholder="For the rider, e.g. leave at the door, call on arrival" value="' + esc(c.instructions || "") + '"></label>';
   h += '<div class="muted" id="why_' + i + '" style="margin-top:6px"></div>';
   h += '<div class="acts" style="margin-top:8px"><button class="p" data-a="push">Push order</button>' + (c.source === "dm" ? '<button data-a="drop">Remove</button>' : '<button data-a="skip">Not an order</button>') + '</div></div>';
   return h;
@@ -912,6 +915,7 @@ function noEdit(e) {
   else if (f === "date") { c.date = t.value || null; var dn = $("dn_" + i); if (dn) dn.textContent = dayNote(c); }
   else if (f === "by") c.deliver_by = t.value || null;
   else if (f === "after") c.deliver_after = t.value || null;
+  else if (f === "instr") c.instructions = t.value;
   else {
     var tr = t.closest("[data-l]"), l = c.lines[+tr.getAttribute("data-l")];
     if (f === "inc") {
@@ -937,7 +941,7 @@ function nameLookup(input, i) {
   }, 350);
 }
 function cardPayload(c) {
-  return { name: (c.name || "").trim(), deliver_by: c.deliver_by || null, deliver_after: c.deliver_after || null, source: c.source, group: c.group, raw: c.raw, row_ids: c.row_ids,
+  return { name: (c.name || "").trim(), deliver_by: c.deliver_by || null, deliver_after: c.deliver_after || null, instructions: (c.instructions || "").trim(), source: c.source, group: c.group, raw: c.raw, row_ids: c.row_ids,
     lines: c.lines.filter(function (l) { return l.include && l.item; }).map(function (l) { return { item: noFix(l.item), qty: Number(l.qty), desc: l.desc || "", include: true }; }) };
 }
 function lineList(c) {
@@ -953,7 +957,7 @@ function pushCard(i, b) {
   var date = cardDate(c);
   if (!date) { alert("Pick a delivery date first."); return; }
   if (isSunday(date)) { alert("No deliveries on Sunday. Pick another day."); return; }
-  if (!confirm("Push this order for " + c.name + ", delivery " + dayName(date) + "?\n\n" + lineList(c) + (soft.length ? "\n\nNot checked yet: " + soft.join(", ") : "") + (c.source === "group" ? "\n\nIts WhatsApp rows will be cleared from this list." : ""))) return;
+  if (!confirm("Push this order for " + c.name + ", delivery " + dayName(date) + "?\n\n" + lineList(c) + ((c.instructions || "").trim() ? "\n\nDelivery instructions: " + c.instructions.trim() : "") + (soft.length ? "\n\nNot checked yet: " + soft.join(", ") : "") + (c.source === "group" ? "\n\nIts WhatsApp rows will be cleared from this list." : ""))) return;
   b.disabled = true; b.textContent = "Pushing…";
   api({ action: "orders_push", date: date, card: cardPayload(c) }).then(function (j) {
     logPush(c, j);
@@ -967,7 +971,7 @@ function pushAll() {
   var list = NO.d.cards.filter(function (c) { return !cardIssues(c).length; });
   if (!list.length) return;
   if (list.some(function (c) { return !cardDate(c); })) { alert("Pick a delivery date first."); return; }
-  if (!confirm("Push " + list.length + " ready order" + (list.length > 1 ? "s" : "") + "?\n\n" + list.map(function (c) { return c.name + " · " + dayName(cardDate(c)) + ": " + c.lines.filter(function (l) { return l.include; }).length + " line(s)"; }).join("\n"))) return;
+  if (!confirm("Push " + list.length + " ready order" + (list.length > 1 ? "s" : "") + "?\n\n" + list.map(function (c) { return c.name + " · " + dayName(cardDate(c)) + ": " + c.lines.filter(function (l) { return l.include; }).length + " line(s)" + ((c.instructions || "").trim() ? " · note: " + c.instructions.trim() : ""); }).join("\n"))) return;
   var b = $("npushall"); b.disabled = true; b.textContent = "Pushing…";
   var done = [], fails = [];
   list.reduce(function (p, c) {

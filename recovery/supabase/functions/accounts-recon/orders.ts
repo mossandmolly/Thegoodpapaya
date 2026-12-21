@@ -247,10 +247,21 @@ function readTimes(text: string) {
   return { by, after };
 }
 
+// "250 gm. Radish": when a line starts with its weight, a full stop after the unit is
+// part of the unit, so drop it before splitting (else the weight and the item land on
+// separate lines). "Potato 2kg. Onion 1kg." keeps its full stops: there they end an item.
+// "Ooty carrot..small 1watermelon": a number stuck to a word in the middle of a line
+// starts a new item, so put a line break before it (units like "1kg" are left alone).
+const UNIT_WORD = '(?:kgs?|kilos?|kilograms?|gms?|grams?|grms?|gm|g|pcs?|pieces?|nos?|numbers?|bunch(?:es)?|bundles?|dozens?|dz|box(?:es)?|packs?|packets?|pkts?|punnets?)';
+const UNIT_DOT_RE = new RegExp('^(\\s*(?:[-*•·]+\\s*)?\\d+(?:\\.\\d+)?\\s*' + UNIT_WORD + ')\\.(?=\\s)', 'gim');
+const GLUED_RE = new RegExp('(\\S)[ \\t]+(\\d+(?:\\.\\d+)?)(?!' + UNIT_WORD + '(?![a-z]))(?=[a-z]{3,})', 'gi');
+export function splitPrep(text: string) {
+  return text.replace(UNIT_DOT_RE, '$1').replace(GLUED_RE, '$1\n$2 ');
+}
 export function parseMessage(idx: Idx, raw: string) {
   const { sender, text } = cleanText(raw);
   const lines: Line[] = []; const flats: string[] = []; const skipped: string[] = [];
-  const parts = text.split(/\n|,|;|\+|\s&\s|\.\s+(?=[a-z])/i).map((l) => l.replace(/^\s*(\d{1,2}[.)]\s+(?=[a-z])|[-*•·]+\s*)/i, '').trim()).filter(Boolean);
+  const parts = splitPrep(text).split(/\n|,|;|\+|\s&\s|\.\s+(?=[a-z])/i).map((l) => l.replace(/^\s*(\d{1,2}[.)]\s+(?=[a-z])|[-*•·]+\s*)/i, '').trim()).filter(Boolean);
   for (const p of parts) {
     const f = looksFlat(p);
     const { q, rest } = readQty(p);
@@ -447,6 +458,7 @@ export async function pushOrder(s: S, body: any, by: string) {
   const lines = (c.lines || []).filter((l: any) => l && l.include !== false && l.item).map((l: any) => ({ item: String(l.item), qty: Number(l.qty), desc: String(l.desc || '').slice(0, 200) }));
   const { data, error } = await s.rpc('panel_push_order', { p: {
     date: body.date, name: c.name, deliver_by: c.deliver_by || null, deliver_after: c.deliver_after || null,
+    instructions: String(c.instructions || '').replace(/\s+/g, ' ').trim().slice(0, 300) || null,
     notes: c.source === 'dm' ? `WhatsApp DM, pushed from accounts panel by ${by}` : `WhatsApp ${c.group || 'group'}, pushed from accounts panel by ${by}`,
     group: c.group || null, raw: (c.raw || []).join('\n---\n').slice(0, 4000), row_ids: c.row_ids || [], lines, by, source: c.source || 'group',
   } });
