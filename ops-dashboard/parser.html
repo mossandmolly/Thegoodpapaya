@@ -390,6 +390,11 @@ body{font-family:'DM Sans',system-ui,sans-serif;background:#ffffff;color:#2b2320
 .bc-bell .bc-count{display:inline-block;min-width:18px;padding:0 5px;border-radius:9px;background:#8a7a6a;color:#fff;font-size:11px;margin-left:4px;line-height:18px;text-align:center}
 .bc-bell.bc-alerting .bc-count{background:#e23b3b}
 .order-row.bag-check{border:2px solid #b42318;background:#fff6f5}
+#dv-bc-modal .modal-box{max-width:360px;border:3px solid #b42318;text-align:center;animation:bc-blink 1s 4}
+#dv-bc-modal h3{color:#b42318;font-size:20px;margin-bottom:8px}
+.dv-bc-who{font-size:17px;font-weight:800;color:#2b2320;margin:6px 0 10px}
+.dv-bc-why{font-size:12px;color:#7a2a22;background:#fde7e5;border-radius:6px;padding:6px 8px;margin-bottom:12px}
+.dv-bc-checked{font-size:12px;color:#2f7d32;font-weight:700;margin-bottom:10px}
 .status-pills .filter-pill.bc-filter-pill,.filter-pill.bc-filter-pill{background:#b42318;color:#fff;font-weight:800;border-color:#b42318}
 .status-pills .filter-pill.bc-filter-pill.active{background:#7a1610;border-color:#7a1610;box-shadow:0 0 0 2px #fde7e5}
 .status-pills .filter-pill.bc-filter-pill.bc-filter-due:not(.active){animation:bc-blink 1s infinite;color:#b42318}
@@ -1174,6 +1179,19 @@ Banana, 15, 450"></textarea>
      riderName/RIDER_NAME_KEY as everywhere else (Flat/Trip, Delivery,
      packed_by attribution) — this just adds a pick-from-list entry point
      instead of the free-text changeRiderName() prompt. -->
+<!-- RIDER BAG CHECK POP-UP — shown when a rider ticks the first item of a
+     flagged bag on the Delivery tab. Only a reminder: nothing is blocked. -->
+<div class="modal-overlay hidden" id="dv-bc-modal">
+  <div class="modal-box">
+    <h3>🔍 Get this bag checked</h3>
+    <div class="dv-bc-who" id="dv-bc-who"></div>
+    <div style="font-size:15px;font-weight:700;margin-bottom:10px">📞 Call Rohit or Rakhi to check the bag before it goes out</div>
+    <div class="dv-bc-why" id="dv-bc-why"></div>
+    <div class="dv-bc-checked hidden" id="dv-bc-checked"></div>
+    <button class="btn-parse" style="margin-bottom:0;width:100%" onclick="document.getElementById('dv-bc-modal').classList.add('hidden')">OK, calling them</button>
+  </div>
+</div>
+
 <!-- BAG CHECK MODAL — opened from the 🔔 in the header. -->
 <div class="modal-overlay hidden" id="bc-modal">
   <div class="modal-box">
@@ -4398,6 +4416,30 @@ async function ackBagCheck(soid){
   const panel=document.getElementById('panel-today');
   if(panel&&panel.classList.contains('active'))renderOrdersList();
 }
+// Delivery tab (riders): when a rider ticks the FIRST item of a flagged
+// bag, pop up "call Rohit or Rakhi". Reminder only — ticking every item
+// still sends the order OFD as before. Flags load once per Delivery load
+// (not polled), so riders' devices add no steady load.
+let dvBagCheckBySoid={};
+async function loadDvBagChecks(){
+  const{data,error}=await sb.rpc('packing_check_flags',{p_date:viewDate,p_min_replacements:BAG_CHECK_ITEM_MIN_REPLACEMENTS??100000});
+  if(error){console.error('packing_check_flags failed',error);return;}
+  const next={};
+  bcBagsFromRows(data||[]).forEach(b=>{next[b.soid]=b;});
+  dvBagCheckBySoid=next;
+}
+function showDvBagCheckPopup(soid,order){
+  const b=dvBagCheckBySoid[soid];
+  if(!b)return;
+  document.getElementById('dv-bc-who').textContent=(order&&order.customer)||b.customer||soid;
+  document.getElementById('dv-bc-why').textContent=bcReasons(b).join(' · ');
+  const chk=document.getElementById('dv-bc-checked');
+  chk.classList.toggle('hidden',!b.checkedAt);
+  chk.textContent=b.checkedAt?'Already checked by '+(b.checkedBy||'someone')+' at '+(formatOrderTime(b.checkedAt)||''):'';
+  document.getElementById('dv-bc-modal').classList.remove('hidden');
+  try{navigator.vibrate&&navigator.vibrate([300,150,300]);}catch(e){}
+}
+
 function startBagChecks(){
   if(isDeliveryRole||isBuyerRole||bagCheckTimer)return;
   refreshBagChecks();
@@ -9933,6 +9975,7 @@ async function loadDeliveryView(silent){
     selectedDeliveryOrders=new Set();
   }
 
+  if(!silent)loadDvBagChecks().catch(e=>console.error('Could not load bag checks',e));
   const[{data,error},catalog]=await Promise.all([
     fetchAllOrderItems(q=>q.like('sales_order_id',viewDate+'-%')),
     ensureCatalogItems().catch(e=>{console.error(e);return[];}),
@@ -10462,8 +10505,12 @@ async function toggleItemCollected(itemId,soid,checked){
   // through right away.
   const order=deliveryOrders[soid];
   const item=order?order.items.find(i=>i.id===itemId):null;
+  // First box ticked on a bag flagged for a check → pop up "call Rohit or
+  // Rakhi" (bag check alert, Dec 21). Never blocks the tick or the OFD.
+  const isFirstTick=checked&&order&&!activeItems(order).some(i=>i.collected&&i.id!==itemId);
   if(item)item.collected=checked;
   renderDeliveryList();
+  if(isFirstTick)showDvBagCheckPopup(soid,order);
 
   try{
     if(!navigator.onLine)throw new TypeError('offline');
