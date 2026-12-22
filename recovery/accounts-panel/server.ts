@@ -481,7 +481,7 @@ function card(r, s) {
   var invs = r.invoices.map(function (i) {
     var id = esc(i.id), m = S.mp[i.id];
     var fs = firstSend(i);
-    var h = '<div class="iv"><span>' + esc(i.number) + " · " + i.date.slice(8, 10) + "/" + i.date.slice(5, 7) + " · " + rupee(i.balance) +
+    var h = '<div class="iv"><span>' + (r.names && r.names.length > 1 ? "<b>" + esc(i.customer) + "</b> · " : "") + esc(i.number) + " · " + i.date.slice(8, 10) + "/" + i.date.slice(5, 7) + " · " + rupee(i.balance) +
       (fs && i.ofd === true ? '<span class="ofd-ok">OFD done</span>' : "") + "</span>" +
       (m ? "" : '<button data-a="ipaid" data-k="' + esc(r.key) + '" data-i="' + id + '">Mark paid</button>') + "</div>";
     if (fs && i.ofd !== true) h += '<div class="ofd-no">CHECK IF OFD DONE<small>' +
@@ -775,7 +775,7 @@ document.addEventListener("click", function (e) {
     var why = prompt("Never remind " + r.customer + "? Reason:"); if (why === null) { b.disabled = false; return; }
     api({ action: "skip", customer_key: r.key, customer: r.customer, note: why }).then(function () { r.skip = { reason: why, by: S.who }; done(); }).catch(fail);
   } else if (a === "unskip") {
-    api({ action: "unskip", customer_key: r.key, customer: r.customer }).then(function () { r.skip = null; done(); }).catch(fail);
+    api({ action: "unskip", customer_key: r.key, customer: r.customer, alt_keys: r.name_keys || [] }).then(function () { r.skip = null; done(); }).catch(fail);
   } else if (a === "apply") {
     var sel = $("s_" + p); if (!confirm("Record this payment against " + sel.options[sel.selectedIndex].text + "?")) { b.disabled = false; return; }
     api({ action: "apply", payment_id: p, invoice_ids: [sel.value] }).then(function (j) { if (j.error) throw new Error(j.error); alert(j.dry_run ? "Test mode: would record " + rupee(j.applied) + " on " + j.invoices.join(", ") : "Recorded " + rupee(j.applied) + " on " + j.invoices.join(", ")); refresh(); }).catch(fail);
@@ -1094,7 +1094,8 @@ const STUB = String.raw`<script>
     row("e", "Sample Greens 4071", [inv(6, ago(3), 1175.46), inv(7, ago(6), 820), inv(8, ago(9), 310.2)]),
     row("f", "Demo Heights Q601", [inv(9, ago(2), 288.75)], { maybe_paid: [{ amount: 288.75, paid_at: now, vpa: "demo@upi" }] }),
     row("g", "Example Lakeview J703", [inv(10, ago(5), 2135.8)]),
-    row("h", "Sample Court 2093", [inv(11, ago(1), 145)], { hold: { by: "somya", note: "credit chat" } })
+    row("h", "Sample Court 2093", [inv(11, ago(1), 145)], { hold: { by: "somya", note: "credit chat" } }),
+    row("ph9000055555", "Example Villa 88 + Example Villa 88-1", [inv(12, T, 434.38, { customer: "Example Villa 88" }), inv(13, T, 73.78, { customer: "Example Villa 88-1" })], { names: ["Example Villa 88", "Example Villa 88-1"], name_keys: ["examplevilla88", "examplevilla881"] })
   ];
   var cards = [
     { source: "group", group: "Demo Fresh Fruits", sender: "Neha", at: now, name: "Demo Heights B703", flat: "B703", suggestions: [], sender_history: [], same_day: null, recent: [],

@@ -15,6 +15,8 @@
 //   dismiss    : owner only — clear an unmatched payment (already handled by hand).
 //   recorded   : payments for a date range (IST, default today), with how each was
 //                recorded in Zoho; runs a recon first when the range includes today.
+//   Cards are one per phone (Somya, Dec 22), like the storefront's My Invoices page: every
+//   unpaid invoice whose order has that phone, whatever its Zoho name. No phone = by name.
 //   mark_paid  : one invoice paid by hand. commit false = read Zoho's live balance for
 //                the confirm; commit true = record it in Zoho, set the order and line
 //                items paid, cancel every unpaid link that covers it (its own and any
@@ -442,6 +444,32 @@ function newNotOfd(invs: ZInv[], sentInvs: Set<string>, today: string, ordOf: (i
   return invs.some((i) => isNewInv(i, sentInvs, today) && ofdOf(ordOf(i.id)) !== true);
 }
 
+// ── one card per phone ──────────────────────────────────────────────────
+// Somya, Dec 22: group by phone, like the storefront's My Invoices page, so one customer
+// under two Zoho names (Villa 788 / Villa 788-1) gets one card and one total link.
+// An invoice's phone is its order's phone, else the latest order phone saved under its
+// Zoho name. Invoices with no phone either way stay grouped by name.
+type Grp = { key: string; customer: string; names: string[]; name_keys: string[]; phone: string; invoices: ZInv[] };
+async function groupUnpaid(s: DB, invs: ZInv[], ordByInv: Map<string, Ord>) {
+  const noPhone = [...new Set(invs.filter((i) => !phone10(ordByInv.get(i.id)?.phone)).map((i) => i.customer))];
+  const namePhone = new Map<string, string>();
+  for (let k = 0; k < noPhone.length; k += 150) {
+    const { data } = await s.from('orders').select('customer_name,phone,created_at').in('customer_name', noPhone.slice(k, k + 150)).not('phone', 'is', null).order('created_at', { ascending: false });
+    for (const o of data ?? []) { const nk = keyOf(o.customer_name); if (!namePhone.has(nk) && phone10(o.phone)) namePhone.set(nk, phone10(o.phone)); }
+  }
+  const groups = new Map<string, Grp>();
+  for (const i of invs) {
+    const ph = phone10(ordByInv.get(i.id)?.phone) || namePhone.get(keyOf(i.customer)) || '';
+    const k = ph ? `ph${ph}` : keyOf(i.customer);
+    if (!groups.has(k)) groups.set(k, { key: k, customer: '', names: [], name_keys: [], phone: ph, invoices: [] });
+    const g = groups.get(k)!;
+    g.invoices.push(i);
+    if (!g.names.includes(i.customer)) { g.names.push(i.customer); g.name_keys.push(keyOf(i.customer)); }
+  }
+  for (const g of groups.values()) g.customer = g.names.join(' + ');
+  return { groups };
+}
+
 // ── reminder list ───────────────────────────────────────────────────────
 async function buildList(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>) {
   const s = ctx.s;
@@ -450,22 +478,11 @@ async function buildList(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>) {
   const invs = [...unpaid.values()].filter((i) => i.balance > 0);
   const ordByInv = new Map((await ordersBy(s, 'zoho_invoice_id', invs.map((i) => i.id))).map((o) => [o.zoho_invoice_id!, o]));
 
-  // Group by Zoho customer.
-  const groups = new Map<string, { key: string; customer: string; invoices: ZInv[] }>();
-  for (const i of invs) {
-    const k = keyOf(i.customer);
-    if (!groups.has(k)) groups.set(k, { key: k, customer: i.customer, invoices: [] });
-    groups.get(k)!.invoices.push(i);
-  }
-  // Phone fallback by customer name (latest order with a phone).
-  const noPhone = [...groups.values()].filter((g) => !g.invoices.some((i) => phone10(ordByInv.get(i.id)?.phone))).map((g) => g.customer);
-  const namePhone = new Map<string, string>();
-  if (noPhone.length) {
-    const { data } = await s.from('orders').select('customer_name,phone,created_at').in('customer_name', noPhone).not('phone', 'is', null).order('created_at', { ascending: false });
-    for (const o of data ?? []) { const k = keyOf(o.customer_name); if (!namePhone.has(k) && phone10(o.phone)) namePhone.set(k, phone10(o.phone)); }
-  }
+  const { groups } = await groupUnpaid(s, invs, ordByInv);
   const { data: skips } = await s.from('reminder_skip').select('*');
   const skipMap = new Map((skips ?? []).map((r: any) => [r.customer_key, r]));
+  // Marks made before cards were per phone are under the Zoho name's key: read both.
+  const keysOf = (g: Grp) => [g.key, ...g.name_keys];
   const { data: logs } = await s.from('reminder_log').select('customer_key,action,note,by_name,at,amount').gte('at', new Date(Date.now() - 30 * 86400e3).toISOString()).order('at', { ascending: false });
   const lastLog = new Map<string, any>(); const lastSent = new Map<string, any>();
   for (const l of logs ?? []) {
@@ -484,7 +501,7 @@ async function buildList(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>) {
   for (const g of groups.values()) {
     g.invoices.sort((a, b) => a.date.localeCompare(b.date));
     const total = r2(g.invoices.reduce((t, i) => t + i.balance, 0));
-    const ph = g.invoices.map((i) => phone10(ordByInv.get(i.id)?.phone)).find(Boolean) || namePhone.get(g.key) || '';
+    const ph = g.phone;
     // Ready link only when one invoice and its order already has a live link for the full Zoho balance.
     let link: string | null = null;
     if (g.invoices.length === 1) {
@@ -501,17 +518,19 @@ async function buildList(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>) {
       const eligTotal = r2(elig.reduce((t, i) => t + i.balance, 0));
       return (ph && p.suggestion?.phone === ph) || Math.abs(+p.amount - eligTotal) <= 1;
     }).map((p: any) => ({ payment_id: p.payment_id, amount: +p.amount, paid_at: p.paid_at, vpa: p.vpa }));
-    const st = lastLog.get(g.key);
-    const sent = lastSent.get(g.key);
+    const newest = (m: Map<string, any>) => keysOf(g).map((k) => m.get(k)).filter(Boolean).sort((a: any, b: any) => String(b.at).localeCompare(String(a.at)))[0];
+    const st = newest(lastLog);
+    const sent = newest(lastSent);
+    const sk = keysOf(g).map((k) => skipMap.get(k)).find(Boolean);
     rows.push({
-      key: g.key, customer: g.customer, phone: ph || null, total,
-      invoices: g.invoices.map((i) => ({ id: i.id, number: i.number, date: i.date, balance: i.balance, total: i.total, sales_order_id: ordByInv.get(i.id)?.sales_order_id ?? null,
+      key: g.key, customer: g.customer, names: g.names, name_keys: g.name_keys, phone: ph || null, total,
+      invoices: g.invoices.map((i) => ({ id: i.id, number: i.number, customer: i.customer, date: i.date, balance: i.balance, total: i.total, sales_order_id: ordByInv.get(i.id)?.sales_order_id ?? null,
         is_new: i.date >= NEW_FROM, sent: sentInvs.has(i.number), ofd: ofdOf(ordByInv.get(i.id)),
         delivery_status: ordByInv.get(i.id)?.delivery_status ?? null })),
       oldest: g.invoices[0].date, link, unlinked,
       message: link ? msgFor(settings, hasNew(g.invoices, sentInvs, today), total, link, breakdownText(g.invoices, lines),
         newNotOfd(g.invoices, sentInvs, today, (id) => ordByInv.get(id))) : null,
-      skip: skipMap.get(g.key) ? { reason: skipMap.get(g.key).reason, by: skipMap.get(g.key).added_by } : null,
+      skip: sk ? { reason: sk.reason, by: sk.added_by } : null,
       hold: st && st.action === 'hold' ? { note: st.note, by: st.by_name, at: st.at } : null,
       last_sent: sent ? { at: sent.at, by: sent.by_name, amount: sent.amount } : null,
       maybe_paid: maybePaid,
@@ -528,7 +547,12 @@ async function buildList(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>) {
 // ── make the "pay all" link for one customer (on Copy) ─────────────────
 async function makeLink(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>, key: string) {
   const s = ctx.s;
-  const invs = [...unpaid.values()].filter((i) => keyOf(i.customer) === key && i.balance > 0);
+  // Same grouping as the list: one link for every unpaid invoice on this card's phone.
+  const all = [...unpaid.values()].filter((i) => i.balance > 0);
+  const allOrd = new Map((await ordersBy(s, 'zoho_invoice_id', all.map((i) => i.id))).map((o) => [o.zoho_invoice_id!, o]));
+  const { groups } = await groupUnpaid(s, all, allOrd);
+  const grp = groups.get(key) || [...groups.values()].find((g) => g.name_keys.includes(key));
+  const invs = grp ? grp.invoices : [];
   if (!invs.length) return { error: 'Nothing unpaid for this customer in Zoho now' };
   const total = r2(invs.reduce((t, i) => t + i.balance, 0));
   const sentInvs = await sentInvoices(s);
@@ -723,7 +747,7 @@ Deno.serve(async (req) => {
     }
     if (action === 'skip' || action === 'unskip') {
       if (action === 'skip') await s.from('reminder_skip').upsert({ customer_key: body.customer_key, customer_name: body.customer, reason: (body.note || '').slice(0, 200) || null, added_by: by });
-      else await s.from('reminder_skip').delete().eq('customer_key', body.customer_key);
+      else await s.from('reminder_skip').delete().in('customer_key', [body.customer_key, ...((body.alt_keys || []) as any[]).map(String)]);
       await s.from('reminder_log').insert({ customer_key: body.customer_key, customer_name: body.customer, action, note: body.note || null, by_name: by });
       return json({ ok: true });
     }
