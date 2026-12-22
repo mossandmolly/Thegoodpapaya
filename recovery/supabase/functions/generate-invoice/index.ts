@@ -150,6 +150,30 @@ function env(key: string) {
   return val;
 }
 
+// One pay link per phone per delivery day (Somya, Dec 22): ask ofd-pay-link first. It makes
+// one link for all of the phone's same-day orders once they are all OFD, waits while one
+// isn't, and answers 'fallback' when this order should get its own link exactly as before.
+// Any error also falls back to the order's own link, so a customer is never left without one.
+async function ofdPayLink(salesOrderId: string): Promise<{ handled: boolean; link: string | null; mode: string }> {
+  try {
+    const res = await fetch(`${env('SUPABASE_URL')}/functions/v1/ofd-pay-link`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env('SUPABASE_SERVICE_ROLE_KEY')}` },
+      body: JSON.stringify({ sales_order_id: salesOrderId }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || !d.mode || d.mode === 'fallback') {
+      if (!res.ok || d.reason) console.warn(`[ofd-pay-link] ${salesOrderId}: own link (${d.error || d.reason || d.mode || res.status})`);
+      return { handled: false, link: null, mode: d.mode || 'error' };
+    }
+    console.log(`[ofd-pay-link] ${salesOrderId}: ${d.mode}${d.link ? ' ' + d.link : ''}`);
+    return { handled: true, link: d.link ?? null, mode: d.mode };
+  } catch (e: any) {
+    console.error(`[ofd-pay-link] ${salesOrderId}: ${e.message} — making its own link`);
+    return { handled: false, link: null, mode: 'error' };
+  }
+}
+
 // This function uses the service role internally, so it bypasses RLS
 // regardless of who calls it — the anon key alone is enough to invoke it at
 // the platform level. Requiring a real logged-in user session here is what
@@ -670,12 +694,30 @@ async function generateInvoice(
     // so this is the one place left that still needs to create one, same
     // best-effort logic dispatch-order now also uses.
     //
+    // Same phone, same day (Somya, Dec 22): ofd-pay-link is asked first, so a
+    // re-invoice inside a shared link makes a fresh shared link for the new
+    // total (the old one is cancelled first) instead of a second, separate link.
+    //
     // A pickup order, or any other order that skips OFD entirely, needs
     // its payment link generated manually — see the ops dashboard's
     // existing "Generate Payment Link" bulk action (create-order-payment-link).
     let paymentLink: string | null = null;
     if (order.delivery_status === 'ofd' || order.delivery_status === 'delivered') {
-      try {
+      const shared = order.phone ? await ofdPayLink(sales_order_id) : { handled: false, link: null, mode: 'no phone' };
+      if (shared.handled) {
+        paymentLink = shared.link;
+        // Waiting for another same-day order to go OFD: this order's own link (if it had one)
+        // is for the old amount now, so cancel it; the shared link will cover the new amount.
+        if (shared.mode === 'wait' && order.razorpay_link_id) {
+          try {
+            const keyId = Deno.env.get('RAZORPAY_KEY_ID'), keySecret = Deno.env.get('RAZORPAY_KEY_SECRET');
+            if (keyId && keySecret) await razorpayCancelLink(order.razorpay_link_id, btoa(`${keyId}:${keySecret}`));
+            await supabase.from('orders').update({ razorpay_link_id: null, razorpay_url: null }).eq('sales_order_id', sales_order_id);
+          } catch (e: any) {
+            console.error(`[generate-invoice] ${sales_order_id}: couldn't cancel the old link while waiting: ${e.message}`);
+          }
+        }
+      } else try {
         const keyId     = Deno.env.get('RAZORPAY_KEY_ID');
         const keySecret = Deno.env.get('RAZORPAY_KEY_SECRET');
         if (!keyId || !keySecret) {
