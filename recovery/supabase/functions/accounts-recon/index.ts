@@ -331,10 +331,11 @@ async function recon(ctx: Ctx, settings: any, unpaid: Map<string, ZInv>) {
 // marked sent). Older unpaid invoices are reminders (blue for the day a reminder is sent).
 const NEW_FROM = '2026-12-18';
 
-// Message for a new invoice's first link (Somya's words, Dec 17 and Dec 18): no amount.
-const NEW_MSG = 'Your order is on its way! kindly view and pay your invoice here (detailed invoice available on thegoodpapaya.com)\n\n{link}';
+// Message for a new invoice's first link (Somya's words, Dec 17 and Dec 18; opening changed to
+// "Your order is dispatched!" on Dec 22): no amount.
+const NEW_MSG = 'Your order is dispatched! kindly view and pay your invoice here (detailed invoice available on thegoodpapaya.com)\n\n{link}';
 // When a new invoice's order isn't marked out for delivery (or we can't tell), the message
-// must not say "on its way" (Somya, Dec 18).
+// must not say "dispatched" (Somya, Dec 18).
 const NOT_OFD_MSG = 'Kindly view and pay your invoice here (detailed invoice available on thegoodpapaya.com)\n\n{link}';
 // OFD from the order's delivery_status: true = out for delivery or delivered, false = not
 // dispatched, null = no order or no status.
@@ -432,7 +433,7 @@ async function sentInvoices(s: any) {
   for (const l of sl ?? []) for (const n of (l.invoice_numbers || [])) out.add(String(n));
   return out;
 }
-// A row gets the "on its way" message when it has today's invoice or a new one not yet sent.
+// A row gets the "dispatched" message when it has today's invoice or a new one not yet sent.
 function isNewInv(i: ZInv, sentInvs: Set<string>, today: string) {
   return i.date === today || (i.date >= NEW_FROM && !sentInvs.has(i.number));
 }
