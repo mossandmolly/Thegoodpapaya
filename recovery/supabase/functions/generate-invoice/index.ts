@@ -480,10 +480,14 @@ Deno.serve(async (req) => {
 
   try {
     await requireAuth(req);
-    const { sales_order_id, rate_overrides } = await req.json();
+    const { sales_order_id, rate_overrides, remake, skip_pay_link } = await req.json();
     if (!sales_order_id) throw new Error('Missing sales_order_id');
     const overrides: Record<string, string> = rate_overrides ?? {};
     const isCron = !!req.headers.get('x-cron-secret');
+    // Internal re-make (Somya, Dec 22): with the cron secret only, `remake` re-creates the
+    // Zoho invoice even when every item is already invoiced (e.g. the Zoho invoice was
+    // deleted), and `skip_pay_link` makes no Razorpay link (wallet customers).
+    const opts = { remake: isCron && remake === true, skipPayLink: isCron && skip_pay_link === true };
 
     const supabase = createClient(env('SUPABASE_URL'), env('SUPABASE_SERVICE_ROLE_KEY'));
 
@@ -506,7 +510,7 @@ Deno.serve(async (req) => {
     }
 
     try {
-      return await generateInvoice(supabase, sales_order_id, overrides, isCron);
+      return await generateInvoice(supabase, sales_order_id, overrides, isCron, opts);
     } finally {
       const { error: relErr } = await supabase.rpc('release_invoice_lock', {
         p_sales_order_id: sales_order_id, p_owner: lockOwner,
@@ -527,6 +531,7 @@ async function generateInvoice(
   sales_order_id: string,
   overrides: Record<string, string>,
   isCron: boolean,
+  opts: { remake: boolean; skipPayLink: boolean } = { remake: false, skipPayLink: false },
 ): Promise<Response> {
     const token    = await getZohoToken(supabase);
     const orgId    = env('ZOHO_ORGANIZATION_ID');
@@ -547,7 +552,7 @@ async function generateInvoice(
     // The cron only ever means "invoice newly-final items". If a manual run
     // finished invoicing this order a moment ago (so nothing is 'final' any
     // more), don't delete and recreate that fresh invoice — just skip.
-    if (isCron && !items.some((i: any) => i.status === 'final')) {
+    if (isCron && !opts.remake && !items.some((i: any) => i.status === 'final')) {
       return new Response(
         JSON.stringify({ skipped: true, sales_order_id, reason: 'already invoiced' }),
         { headers: { ...CORS, 'Content-Type': 'application/json' } },
@@ -702,7 +707,7 @@ async function generateInvoice(
     // its payment link generated manually — see the ops dashboard's
     // existing "Generate Payment Link" bulk action (create-order-payment-link).
     let paymentLink: string | null = null;
-    if (order.delivery_status === 'ofd' || order.delivery_status === 'delivered') {
+    if (!opts.skipPayLink && (order.delivery_status === 'ofd' || order.delivery_status === 'delivered')) {
       const shared = order.phone ? await ofdPayLink(sales_order_id) : { handled: false, link: null, mode: 'no phone' };
       if (shared.handled) {
         paymentLink = shared.link;
