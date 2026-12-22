@@ -41,6 +41,11 @@
 // the ops dashboard's existing "Generate Payment Link" bulk action
 // (create-order-payment-link) already covers that.
 //
+// Same phone, same day (Somya, Dec 22): before making the link this asks
+// ofd-pay-link. When the phone has other orders that day it waits until all
+// of them are OFD and then makes ONE link for all of them (cancelling their
+// own links first); a one-order day gets its own link exactly as before.
+//
 // Input:  { sales_order_id: string, rider?: string }
 // Output: { sales_order_id, delivery_status, dispatched: boolean }
 //
@@ -80,6 +85,30 @@ async function createPaymentLink(
   const data = await res.json();
   if (!res.ok) throw new Error(data?.error?.description || 'Razorpay error');
   return { id: data.id, short_url: data.short_url };
+}
+
+// One pay link per phone per delivery day (Somya, Dec 22): ask ofd-pay-link first. It makes
+// one link for all of the phone's same-day orders once they are all OFD, waits while one
+// isn't, and answers 'fallback' when this order should get its own link exactly as before.
+// Any error also falls back to the order's own link, so a customer is never left without one.
+async function ofdPayLink(salesOrderId: string): Promise<{ handled: boolean; link: string | null; mode: string }> {
+  try {
+    const res = await fetch(`${env('SUPABASE_URL')}/functions/v1/ofd-pay-link`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env('SUPABASE_SERVICE_ROLE_KEY')}` },
+      body: JSON.stringify({ sales_order_id: salesOrderId }),
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok || !d.mode || d.mode === 'fallback') {
+      if (!res.ok || d.reason) console.warn(`[ofd-pay-link] ${salesOrderId}: own link (${d.error || d.reason || d.mode || res.status})`);
+      return { handled: false, link: null, mode: d.mode || 'error' };
+    }
+    console.log(`[ofd-pay-link] ${salesOrderId}: ${d.mode}${d.link ? ' ' + d.link : ''}`);
+    return { handled: true, link: d.link ?? null, mode: d.mode };
+  } catch (e: any) {
+    console.error(`[ofd-pay-link] ${salesOrderId}: ${e.message} — making its own link`);
+    return { handled: false, link: null, mode: 'error' };
+  }
 }
 
 async function requireAuth(req: Request): Promise<void> {
@@ -130,7 +159,8 @@ Deno.serve(async (req) => {
       // failure here doesn't undo the dispatch itself, same as generate-
       // invoice's own pay-link step used to treat it.
       if (data.invoice_status === 'done' && data.invoice_total && data.phone) {
-        try {
+        const shared = await ofdPayLink(sales_order_id);
+        if (!shared.handled) try {
           const keyId = Deno.env.get('RAZORPAY_KEY_ID'), keySecret = Deno.env.get('RAZORPAY_KEY_SECRET');
           if (keyId && keySecret) {
             const auth = btoa(`${keyId}:${keySecret}`);
