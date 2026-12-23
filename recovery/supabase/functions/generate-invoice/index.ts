@@ -584,6 +584,14 @@ async function generateInvoice(
     // refreshes as a side effect of a live Zoho fetch. Keeping it current
     // is sync-catalog's job now (hourly cron + manual trigger).
 
+    // Re-make keeps the prices the order was first billed at (its own invoice_line_items),
+    // so a later catalog price change doesn't change an old bill.
+    const oldRate = new Map<string, number>();
+    if (opts.remake) {
+      const { data: old } = await supabase.from('invoice_line_items').select('item_name,item_price').eq('sales_order_id', sales_order_id);
+      for (const r of old ?? []) oldRate.set(String(r.item_name).toLowerCase(), Number(r.item_price));
+    }
+
     const freeItems: string[] = [];
     const unresolved: Array<{ item_name: string; suggestions: string[] }> = [];
     const lineItems: Array<{ name: string; requested_qty: number; qty: number; rate: number; description?: string; item_id?: string }> = [];
@@ -614,6 +622,7 @@ async function generateInvoice(
         lookupKey = overrides[i.item_name].toLowerCase();
         rate = rateByLowerName.get(lookupKey);
       }
+      if (opts.remake && oldRate.has(plainKey)) rate = oldRate.get(plainKey);
       if (rate === undefined) {
         unresolved.push({ item_name: i.item_name, suggestions: closestCatalogNames(i.item_name, catalogNames) });
         continue;
