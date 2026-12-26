@@ -741,6 +741,23 @@ body{font-family:'DM Sans',system-ui,sans-serif;background:#ffffff;color:#2b2320
 .pl-inv-items .pl-balance-row td{color:#b3261e}
 .pl-inv-items .pl-subtotal-row td{color:#8a7a6a;font-weight:400}
 .pl-inv-items .pl-discount-row td{color:#2d6b2d}
+
+/* Packer quantity check pop-up (Somya, 26 Dec) */
+#pqc-modal{z-index:120}
+.pqc-box{max-width:420px;width:100%;border-top:6px solid #e0a020}
+#pqc-modal.pqc-block .pqc-box{border-top-color:#c0392b}
+.pqc-title{font-size:18px;font-weight:700;color:#8a5a00;margin-bottom:6px}
+#pqc-modal.pqc-block .pqc-title{color:#c0392b}
+.pqc-item{font-size:15px;font-weight:600;color:#2b2320;margin-bottom:12px}
+.pqc-grid{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;background:#faf6f2;border-radius:8px;padding:10px 12px;margin-bottom:10px;font-size:14px}
+.pqc-label{color:#7a6a62}
+.pqc-val{color:#2b2320;font-weight:600}
+.pqc-entered{color:#c0392b;font-size:16px}
+.pqc-desc{font-size:13px;color:#7a6a62;margin-bottom:8px;word-break:break-word}
+.pqc-reason{font-size:14px;color:#2b2320;margin-bottom:14px}
+.pqc-actions{display:flex;flex-direction:column;gap:8px}
+.pqc-actions button{width:100%}
+.pqc-actions button:disabled{opacity:.5}
 </style>
 </head>
 <body>
@@ -1728,6 +1745,22 @@ Banana, 15, 450"></textarea>
      removed (first-time login on a fresh device has no saved name yet) —
      nested inside #app, this modal would be invisible right when it's
      needed most, leaving the whole page blank with no way to proceed. -->
+<div class="modal-overlay hidden" id="pqc-modal">
+  <div class="modal-box pqc-box">
+    <div id="pqc-title" class="pqc-title"></div>
+    <div id="pqc-item" class="pqc-item"></div>
+    <div class="pqc-grid">
+      <div class="pqc-label">Customer asked</div><div id="pqc-asked" class="pqc-val"></div>
+      <div class="pqc-label">You entered</div><div id="pqc-entered" class="pqc-val pqc-entered"></div>
+    </div>
+    <div id="pqc-desc" class="pqc-desc"></div>
+    <div id="pqc-reason" class="pqc-reason"></div>
+    <div class="pqc-actions">
+      <button class="btn-parse" id="pqc-edit" onclick="pqcClose('edit')" style="margin-bottom:0">Go back and edit</button>
+      <button class="btn-sec" id="pqc-confirm" onclick="pqcClose('confirm')" style="margin-bottom:0">Confirm</button>
+    </div>
+  </div>
+</div>
 <div class="modal-overlay hidden" id="ux-modal">
   <div class="modal-box">
     <div id="ux-modal-message" style="font-size:14px;color:#2b2320;white-space:pre-wrap;margin-bottom:14px"></div>
@@ -4611,6 +4644,148 @@ function qtyMismatchInfo(item){
   return{asked,final,pct};
 }
 
+// ── Packer quantity check (Somya, 26 Dec) ─────────────────────────────────
+// Runs when a packer saves a quantity (✓) or taps Mark as Final. The
+// customer's description is the source of truth (it says "2 pcs", "500 g",
+// "1 box" even when the qty field just says 1); the qty field is used only
+// when the description names no amount. Three outcomes:
+//   'block' – a quantity that can't be right (100+, or over 10 and more than
+//             6x what was asked, e.g. 590 typed for 0.5 kg). Can't be saved
+//             or marked final until it's fixed.
+//   'doubt' – far from what was asked, a weight typed for a counted item, a
+//             count that differs from the ask, 0, or "2" that could mean
+//             2 kg or 2 pieces. Pop-up: go back and edit, or confirm.
+//   'ok'    – nothing to ask.
+// The same rules are in .task-notes backtest.sql, used to count how often
+// each fires on real packed lines.
+const PQC_BLOCK_ABS=100,PQC_BLOCK_MIN=10,PQC_BLOCK_MULT=6;
+const PQC_KG_LO=0.6,PQC_KG_HI=1.6;     // asked as an exact weight
+const PQC_PC_LO=0.35,PQC_PC_HI=3.0;    // asked in pieces: piece weights vary
+const PQC_ONE_PIECE=1.6;               // can't pack less than one piece
+function pqcNum(re,text){const m=text.match(re);return m?parseFloat(m[1]):null;}
+function pqcFmt(n){return n==null?'':String(Math.round(n*1000)/1000);}
+function pqcKgText(kg){return kg<1?Math.round(kg*1000)+' g':pqcFmt(kg)+' kg';}
+function pqcCatalogRow(itemName){
+  const list=catalogItems||[];
+  if(!pqcCatalogRow._src||pqcCatalogRow._src!==list){
+    pqcCatalogRow._map={};list.forEach(c=>{pqcCatalogRow._map[c.item_name]=c;});pqcCatalogRow._src=list;
+  }
+  return pqcCatalogRow._map[itemName]||null;
+}
+function packQtyCheck(item,qty,cat){
+  const c=cat||pqcCatalogRow(item.item_name)||{};
+  const d=(item.description||'').toLowerCase();
+  const req=parseFloat(item.requested_quantity)||0;
+  const pkg=c.piece_approx_kg||c.weight_kg||(c.pcs_per_kg>0?1/c.pcs_per_kg:null);
+  const nBox=pqcNum(/(\d+(?:\.\d+)?)\s*(?:box|boxes|tray|trays|punnet|punnets)\b/,d);
+  const nPc=pqcNum(/(\d+(?:\.\d+)?)\s*(?:pc|pcs|piece|pieces|nos|no|bunch|bunches|bundle|bundles|flower|flowers|unit|units)\b/,d)||null;
+  const nG=pqcNum(/(\d+(?:\.\d+)?)\s*(?:g|gm|gms|gram|grams|gr)\b/,d);
+  let nKg=null;
+  let m=d.match(/(\d+(?:\.\d+)?)\s*(?:-|to)\s*(\d+(?:\.\d+)?)\s*(?:kg|kgs|kilo|kilos)\b/);
+  if(m)nKg=(parseFloat(m[1])+parseFloat(m[2]))/2;
+  else if((m=d.match(/(\d+)\s*\/\s*(\d+)\s*(?:kg|kgs|kilo|kilos)\b/))&&parseFloat(m[2]))nKg=parseFloat(m[1])/parseFloat(m[2]);
+  else if(/\bhalf\s*(a\s*)?(kg|kilo)/.test(d))nKg=0.5;
+  else nKg=pqcNum(/(\d+(?:\.\d+)?)\s*(?:kg|kgs|kilo|kilos)\b/,d);
+  const perPiece=/\b(each|per|packaging|packet|packets|pack|packs)\b/.test(d);
+  const isCount=c.unit==='pcs'||c.unit==='box'||d.includes('number of boxes')||(!!c.sold_by_box&&!d.includes('weight only'));
+  const countWord=c.unit==='pcs'?'pieces':'boxes',countOne=c.unit==='pcs'?'piece':'box';
+  const pcsText=n=>pqcFmt(n)+(n===1?' piece':' pieces');
+  const r={level:'ok',isCount,qty,unit:isCount?countWord:'kg',asked:null,askedText:'',reason:''};
+  if(qty==null||isNaN(qty))return r;
+
+  let askCnt=null,askKg=null,altKg=null,basis;
+  if(isCount){askCnt=nBox??nPc??req;basis='count';}
+  else if((nG!=null||nKg!=null)&&!perPiece){askKg=nG!=null?nG/1000:nKg;basis='desc weight';}
+  else if(nBox!=null&&c.box_approx_kg){askKg=nBox*c.box_approx_kg;basis='desc boxes';}
+  else if(nPc!=null&&pkg){askKg=nPc*pkg;basis='desc pieces';}
+  else if(nPc!=null){basis='desc pieces no weight';}
+  else if(c.default_unit==='piece'&&c.sold_by_piece&&pkg&&req===Math.round(req)){askKg=req*pkg;basis='qty as pieces';}
+  else{askKg=req;basis='qty as kg';}
+  if(!isCount&&nG==null&&nKg==null&&nBox==null&&nPc==null&&pkg&&req===Math.round(req)&&req>=1)
+    altKg=c.default_unit==='piece'?req:req*pkg;
+  // Both readings come to about the same weight (a ~1 kg piece): nothing to tell apart.
+  if(altKg!=null&&askKg>0&&altKg/askKg>=0.75&&altKg/askKg<=1.33)altKg=null;
+  const pieces=basis.includes('pieces');
+
+  // What the customer asked, in words the packer can check against.
+  if(isCount)r.askedText=pqcFmt(askCnt)+' '+(askCnt===1?countOne:countWord);
+  else if(basis==='desc pieces'||basis==='qty as pieces'){const n=basis==='desc pieces'?nPc:req;r.askedText=pcsText(n)+' (about '+pqcKgText(askKg)+')';}
+  else if(basis==='desc pieces no weight')r.askedText=pcsText(nPc);
+  else if(basis==='desc boxes')r.askedText=pqcFmt(nBox)+(nBox===1?' box':' boxes')+' (about '+pqcKgText(askKg)+')';
+  else r.askedText=pqcKgText(askKg);
+  r.asked=isCount?askCnt:askKg;
+  if(altKg!=null)r.askedText=(c.default_unit==='piece'
+    ?pqcFmt(req)+' — could mean '+pcsText(req)+' (about '+pqcKgText(askKg)+') or '+pqcFmt(req)+' kg'
+    :pqcFmt(req)+' — could mean '+pqcFmt(req)+' kg or '+pcsText(req)+' (about '+pqcKgText(altKg)+')');
+
+  // Block: can't be right.
+  const ref=isCount?Math.max(askCnt||0,1):Math.max(askKg||0,altKg||0,askKg==null?4:0);
+  if(qty>=PQC_BLOCK_ABS||(qty>PQC_BLOCK_MIN&&qty>PQC_BLOCK_MULT*ref)){
+    r.level='block';
+    const asKg=!isCount&&askKg?qty/1000:null;
+    r.reason=(asKg!=null&&asKg>=askKg*0.4&&asKg<=askKg*2.5)
+      ?'This looks like grams. Enter kg: '+pqcFmt(asKg)+', not '+pqcFmt(qty)+'.'
+      :pqcFmt(qty)+' '+r.unit+' of '+item.item_name+' can\'t be right for this order.';
+    return r;
+  }
+  if(qty===0){r.level='doubt';r.reason='0 means the customer gets none of this and isn\'t billed for it. Only confirm if it\'s out of stock.';return r;}
+  if(isCount){
+    if(qty!==Math.round(qty)){r.level='doubt';r.reason=item.item_name+' is counted in '+countWord+'. '+pqcFmt(qty)+' looks like a weight. Enter the number of '+countWord+'.';return r;}
+    if(askCnt!=null&&qty!==askCnt){r.level='doubt';r.reason=qty>askCnt?'More '+countWord+' than the customer asked for.':'Fewer '+countWord+' than the customer asked for.';}
+    return r;
+  }
+  if(askKg>0){
+    const lo=askKg*(pieces?PQC_PC_LO:PQC_KG_LO);
+    const hi=Math.max(askKg*(pieces?PQC_PC_HI:PQC_KG_HI),pkg?PQC_ONE_PIECE*pkg:0);
+    if(qty<lo||qty>hi){
+      r.level='doubt';
+      const ratio=qty/askKg;
+      if(altKg!=null&&qty>=altKg*PQC_PC_LO&&qty<=Math.max(altKg*PQC_PC_HI,pkg?PQC_ONE_PIECE*pkg:0))
+        r.reason='The order doesn\'t say kg or pieces, and you packed it as '+(c.default_unit==='piece'?'kg':'pieces')+'. Check what the customer asked for before you confirm.';
+      else if(ratio>=8&&ratio<=12)r.reason='About 10 times what was asked. Did you mean '+pqcFmt(qty/10)+'?';
+      else if(ratio>=1/12&&ratio<=1/8)r.reason='About a tenth of what was asked. Did you mean '+pqcFmt(qty*10)+'?';
+      else r.reason=qty>askKg?'Much more than the customer asked for.':'Much less than the customer asked for.';
+    }
+  }
+  return r;
+}
+
+// Pop-up for packQtyCheck. Resolves 'edit' (go back to the card) or
+// 'confirm' (doubt only). A block has no confirm: the quantity must change.
+// Confirm unlocks after 3 seconds so it can't be tapped on reflex.
+let pqcModalResolve=null,pqcConfirmTimer=null;
+function pqcShow(item,res){
+  const cust=packerCustomerMap[item.sales_order_id]?.customer_name||item.sales_order_id;
+  const box=document.getElementById('pqc-modal');
+  box.classList.toggle('pqc-block',res.level==='block');
+  document.getElementById('pqc-title').textContent=res.level==='block'?'⛔ Fix this quantity':'⚠ Double-check this quantity';
+  document.getElementById('pqc-item').textContent=item.item_name+' · '+cust;
+  document.getElementById('pqc-asked').textContent=res.askedText||'—';
+  document.getElementById('pqc-entered').textContent=pqcFmt(res.qty)+' '+res.unit;
+  document.getElementById('pqc-desc').textContent=item.description?('Order note: '+item.description):'';
+  document.getElementById('pqc-reason').textContent=res.reason;
+  const ok=document.getElementById('pqc-confirm');
+  ok.classList.toggle('hidden',res.level==='block');
+  clearInterval(pqcConfirmTimer);
+  if(res.level!=='block'){
+    let left=3;const label='Confirm '+pqcFmt(res.qty)+' '+res.unit+' is correct';
+    ok.disabled=true;ok.textContent=label+' ('+left+')';
+    pqcConfirmTimer=setInterval(()=>{left--;if(left<=0){clearInterval(pqcConfirmTimer);ok.disabled=false;ok.textContent=label;}else ok.textContent=label+' ('+left+')';},1000);
+  }
+  document.getElementById('pqc-edit').textContent=res.level==='block'?'Go back and fix':'Go back and edit';
+  box.classList.remove('hidden');
+  return new Promise(resolve=>{pqcModalResolve=resolve;});
+}
+function pqcClose(result){
+  clearInterval(pqcConfirmTimer);
+  document.getElementById('pqc-modal').classList.add('hidden');
+  if(pqcModalResolve){const r=pqcModalResolve;pqcModalResolve=null;r(result);}
+}
+function pqcFocusInput(id){
+  const inp=document.getElementById('pk-qty-'+id);
+  if(inp){inp.scrollIntoView({block:'center'});inp.focus();inp.select&&inp.select();}
+}
+
 // Pure re-render from the already-fetched currentOrdersById/currentItemsById
 // — no network calls — so toggling a society's "select all" checkbox can
 // just update selectedOrders and redraw instantly instead of re-fetching.
@@ -6234,7 +6409,7 @@ async function ensureCatalogItems(){
   // unit_price is only used by the Delivery tab (per-item amount + total),
   // but it's harmless to carry along for every other caller of this shared,
   // session-cached fetch too.
-  const{data,error}=await sb.from('catalog').select('item_name,unit,unit_price,pcs_per_kg,subsection').order('item_name');
+  const{data,error}=await sb.from('catalog').select('item_name,unit,unit_price,pcs_per_kg,subsection,sold_by_piece,piece_approx_kg,weight_kg,sold_by_box,box_approx_kg,default_unit').order('item_name');
   if(error)throw new Error('Could not load catalog: '+error.message);
   catalogItems=data||[];
   return catalogItems;
@@ -8002,7 +8177,10 @@ async function autoSaveUnsavedQuantities(){
   const pending=[...document.querySelectorAll('.pk-qty')]
     .filter(inp=>inp.nextElementSibling&&!inp.nextElementSibling.disabled)
     .map(inp=>({id:inp.id.replace('pk-qty-',''),qty:parseFloat(inp.value)}))
-    .filter(p=>!isNaN(p.qty)&&p.qty>=0);
+    .filter(p=>!isNaN(p.qty)&&p.qty>=0)
+    // An impossible quantity (packQtyCheck 'block') stays unsaved: the
+    // packer gets the pop-up when she taps ✓ herself.
+    .filter(p=>{const it=packerItems.find(i=>i.id===p.id);return !it||packQtyCheck(it,p.qty).level!=='block';});
   for(const p of pending)await saveQtyWithoutReload(p.id,p.qty);
   return pending.length;
 }
@@ -9690,6 +9868,10 @@ async function savePackedQty(id){
   const qty=parseFloat(val);
   if(isNaN(qty)||qty<0){uxAlert('Enter a valid quantity');return;}
   const item=packerItems.find(i=>i.id===id);
+  if(item){
+    const chk=packQtyCheck(item,qty);
+    if(chk.level==='block'){await pqcShow(item,chk);pqcFocusInput(id);return;}
+  }
   const invalidated=item?await invalidateOrderInvoiceIfNeeded(item.sales_order_id):false;
   const{error}=await sb.from('order_items').update({final_quantity:qty,status:'packed'}).eq('id',id);
   if(error){uxAlert('Failed to save: '+error.message);return;}
@@ -9711,6 +9893,15 @@ async function savePackedQty(id){
 
 async function markFinal(id){
   const item=packerItems.find(i=>i.id===id);
+  // Quantity check (Somya, 26 Dec): an impossible quantity can't go final;
+  // a doubtful one needs the packer to go back or confirm it.
+  if(item&&item.final_quantity!=null){
+    const chk=packQtyCheck(item,parseFloat(item.final_quantity));
+    if(chk.level!=='ok'){
+      const choice=await pqcShow(item,chk);
+      if(chk.level==='block'||choice!=='confirm'){pqcFocusInput(id);return;}
+    }
+  }
   const invalidated=item?await invalidateOrderInvoiceIfNeeded(item.sales_order_id):false;
   // packed_by/packed_at attribute this item to whoever's device actually
   // finished it — not whichever packer it might have been assigned to via
